@@ -47,20 +47,24 @@ struct NewSecretView: View {
             SwiftUI.Section {
                 LifetimePicker(days: $lifetime)
                 TextField("Notiz", text: $note, prompt: Text("Wofür ist es?")).focused($focus, equals: .note)
+            } footer: {
+                HStack {
+                    Spacer()
+                    Button("Abbrechen") { model.pane = model.visible.first.map { .secret($0.id) } }
+                        .keyboardShortcut(.cancelAction)
+                    Button("Speichern", action: save)
+                        .buttonStyle(.borderedProminent).tint(.accentFill)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!ready)
+                }
+                .controlSize(.large)
+                .padding(.top, 8)
             }
         }
         .formStyle(.grouped)
         .frame(maxWidth: 560)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .navigationTitle("Neues Secret")
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Abbrechen") { model.pane = model.visible.first.map { .secret($0.id) } }
-            }
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Speichern", action: save).disabled(!ready)
-            }
-        }
         .onAppear { focus = .value }
         .onDisappear { value = "" }
         .task(id: value) {
@@ -113,7 +117,7 @@ struct LifetimePicker: View {
 enum ProviderName {
     private static let known = [
         "github": "GitHub", "gitlab": "GitLab", "openai": "OpenAI", "anthropic": "Anthropic",
-        "stripe-live": "Stripe, echtes Geld", "stripe-test": "Stripe, Testmodus", "aws": "AWS",
+        "stripe-live": "Stripe, Live-Modus", "stripe-test": "Stripe, Testmodus", "aws": "AWS",
         "google": "Google", "slack": "Slack", "npm": "npm", "sendgrid": "SendGrid",
         "huggingface": "Hugging Face", "digitalocean": "DigitalOcean", "jwt": "JSON Web Token",
         "private-key": "Privater Schlüssel", "supabase": "Supabase", "shopify": "Shopify",

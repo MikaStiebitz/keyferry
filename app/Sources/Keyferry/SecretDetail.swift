@@ -20,7 +20,10 @@ struct SecretDetail: View {
             .padding(28)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
+        .navigationTitle(secret.name)
+        .toolbar(removing: .title)  // The name stands right below, large and selectable.
         .toolbar {
+            ToolbarItem { Spacer() }
             ToolbarItem {
                 Menu("Mehr", systemImage: "ellipsis") {
                     Button("Wert ersetzen …") { replacing = true }

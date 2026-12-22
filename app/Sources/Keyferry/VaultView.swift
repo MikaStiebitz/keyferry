@@ -9,7 +9,7 @@ struct VaultView: View {
         Group {
             switch model.phase {
             case .loading: Color.clear
-            case .offline(let message): OfflineView(message: message)
+            case .offline: OfflineView()
             case .ready: split
             }
         }
@@ -37,6 +37,7 @@ struct VaultView: View {
             List(model.visible, selection: $model.pane) { secret in
                 SecretRow(secret: secret).tag(VaultModel.Pane.secret(secret.id))
             }
+            .safeAreaPadding(.top, 6)
             .overlay {
                 if model.visible.isEmpty && !model.search.isEmpty {
                     ContentUnavailableView.search(text: model.search)
@@ -140,16 +141,23 @@ private struct EmptyVault: View {
 
 private struct OfflineView: View {
     @Environment(VaultModel.self) private var model
-    let message: String
+    private let installed = FileManager.default.isExecutableFile(atPath: Bridge.binary.path)
 
     var body: some View {
         VStack(spacing: 14) {
-            Text("Keyferry läuft nicht").font(.title2.weight(.semibold))
-            Text(message).foregroundStyle(.secondary)
-            Button("Starten") { Task { await model.startDaemon() } }
-                .buttonStyle(.borderedProminent).tint(.accentFill).controlSize(.large)
-            Text("Hilft das nicht, führe im Terminal `keyferry doctor` aus.")
-                .font(.callout).foregroundStyle(.secondary)
+            if installed {
+                Text("Keyferry läuft nicht").font(.title2.weight(.semibold))
+                Text("Der Tresor öffnet sich, sobald der Hintergrunddienst läuft.")
+                    .foregroundStyle(.secondary)
+                Button("Starten") { Task { await model.startDaemon() } }
+                    .buttonStyle(.borderedProminent).tint(.accentFill).controlSize(.large)
+                Text("Hilft das nicht, führe im Terminal `keyferry doctor` aus.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                Text("Keyferry ist nicht installiert").font(.title2.weight(.semibold))
+                Text("Führe im Projektordner `scripts/install.sh` aus.")
+                    .foregroundStyle(.secondary)
+            }
         }
         .multilineTextAlignment(.center)
         .padding(32)

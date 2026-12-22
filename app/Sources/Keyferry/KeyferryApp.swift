@@ -26,11 +26,44 @@ struct KeyferryApp: App {
                     .keyboardShortcut("r")
             }
         }
+        MenuBarExtra("Keyferry", systemImage: "key.horizontal") {
+            QuickCopyMenu().environment(model)
+        }
     }
 
     private func act(_ action: @escaping (Secret) async -> Void) {
         guard let secret = model.selected else { return }
         Task { await action(secret) }
+    }
+}
+
+/// Copies a secret from any app, without opening the vault first.
+private struct QuickCopyMenu: View {
+    @Environment(VaultModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        if model.secrets.isEmpty {
+            Text("Keine Secrets im Tresor")
+        } else {
+            Text("Secret kopieren")
+            ForEach(model.sorted) { secret in
+                Button(secret.name) { Task { await model.copy(secret) } }
+            }
+        }
+        Divider()
+        Button("Tresor öffnen") { show() }
+        Button("Neues Secret …") {
+            model.pane = .new
+            show()
+        }
+        Divider()
+        Button("Beenden") { NSApp.terminate(nil) }
+    }
+
+    private func show() {
+        openWindow(id: "vault")
+        NSApp.activate()
     }
 }
 

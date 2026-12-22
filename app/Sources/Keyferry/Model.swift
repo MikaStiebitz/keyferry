@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Observation
 
 struct Secret: Decodable, Identifiable, Hashable {
@@ -93,7 +93,7 @@ struct Copied: Equatable {
 
 @MainActor @Observable
 final class VaultModel {
-    enum Phase: Equatable { case loading, ready, offline(String) }
+    enum Phase: Equatable { case loading, ready, offline }
     enum Pane: Hashable { case secret(String), new }
 
     private(set) var phase = Phase.loading
@@ -108,14 +108,26 @@ final class VaultModel {
 
     private let bridge = Bridge()
 
+    init() {
+        // Keeps the menu bar list current while the window is closed.
+        NotificationCenter.default.addObserver(
+            forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in await self?.refresh() }
+        }
+        Task { await refresh() }
+    }
+
+    var sorted: [Secret] {
+        secrets.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
     var visible: [Secret] {
-        secrets
-            .filter {
-                search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
-                    || $0.provider.localizedCaseInsensitiveContains(search)
-                    || ($0.note ?? "").localizedCaseInsensitiveContains(search)
-            }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        sorted.filter {
+            search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
+                || $0.providerName.localizedCaseInsensitiveContains(search)
+                || ($0.note ?? "").localizedCaseInsensitiveContains(search)
+        }
     }
 
     var selected: Secret? {
@@ -147,7 +159,7 @@ final class VaultModel {
             if case .secret(let id) = pane, !secrets.contains(where: { $0.id == id }) { pane = nil }
             if pane == nil { pane = visible.first.map { .secret($0.id) } }
         } catch {
-            phase = .offline(error.localizedDescription)
+            phase = .offline
         }
     }
 
