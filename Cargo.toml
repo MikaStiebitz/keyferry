@@ -1,0 +1,49 @@
+[package]
+name = "keyferry"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Lokaler Secrets-Tresor für KI-Agenten auf dem Mac"
+publish = false
+
+[dependencies]
+aho-corasick = "1.1.5"
+anyhow = "1.0.105"
+base64 = "0.23.1"
+block2 = "0.6.2"
+chacha20poly1305 = "0.11.0"
+core-foundation = "0.10.1"
+core-foundation-sys = "0.8.7"
+getrandom = "0.4.4"
+hex = "0.4.3"
+libc = "0.2.192"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPasteboard"] }
+objc2-foundation = "0.3.2"
+objc2-local-authentication = "0.3.2"
+percent-encoding = "2.3.2"
+regex = "1.13.2"
+rmcp = { version = "3.17.0", features = ["server", "transport-io", "macros", "schemars"] }
+security-framework = "3.7.0"
+security-framework-sys = "2.17.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
+sha2 = "0.11.3"
+time = { version = "0.3.55", features = ["formatting", "parsing", "macros", "serde"] }
+tokio = { version = "1.55.0", features = ["rt", "macros", "io-std"] }
+url = "2.5.9"
+zeroize = { version = "1.9.2", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[features]
+# Test hooks. Never part of an installed build.
+testing = []
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+# launchd restarts the daemon; a poisoned lock would leave it stuck.
+panic = "abort"

@@ -1,0 +1,697 @@
+use std::{
+    collections::HashMap,
+    fs, io,
+    os::{
+        fd::AsRawFd,
+        unix::{
+            fs::{FileTypeExt, MetadataExt, PermissionsExt},
+            net::{UnixListener, UnixStream},
+        },
+    },
+    path::Path,
+    sync::{
+        Arc, Condvar, Mutex, RwLock,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Result, anyhow, ensure};
+use time::OffsetDateTime;
+use zeroize::Zeroizing;
+
+use crate::{
+    approval::{ApprovalResult, Approver, make_approver, quote},
+    audit::{Audit, Context, Event},
+    chrome::Chrome,
+    clipboard::{self, Clipboard},
+    detect,
+    github::{TokenRequest, valid_name, valid_value},
+    keychain::{load_or_create, random_id},
+    paths::Paths,
+    peer::{PeerAuthenticator, parent_pid},
+    process,
+    protocol::{self, CaptureInfo, CaptureStatus, Request, Response, RunRequest},
+    redact::Redactor,
+    runner::Prepared,
+    secret::SecretValue,
+    vault::{Secret, SecretMetadata, Vault, now},
+};
+
+const REQUEST_LIFETIME: Duration = Duration::from_secs(15 * 60);
+const CLOSE_DELAY: Duration = Duration::from_secs(6);
+const CONNECTION_LIMIT: usize = 32;
+/// Shorter values would turn up in harmless output and could not be redacted.
+const VALUE_MIN: usize = 8;
+const VALUE_MAX: usize = 64 * 1024;
+
+struct OpenRequest {
+    id: String,
+    token: TokenRequest,
+    expires: Instant,
+}
+
+#[derive(Default)]
+struct CaptureState {
+    chrome: Chrome,
+    open: Option<OpenRequest>,
+    completed: HashMap<String, CaptureStatus>,
+    close_at: Option<Instant>,
+}
+
+struct Daemon {
+    paths: Paths,
+    auth: PeerAuthenticator,
+    vault: Mutex<Vault>,
+    approval_gate: Mutex<()>,
+    approver: Box<dyn Approver>,
+    running: RwLock<()>,
+    audit: Audit,
+    capture: Mutex<CaptureState>,
+    clipboard: Mutex<Clipboard>,
+    changed: Condvar,
+    connections: AtomicUsize,
+}
+
+struct Connection(Arc<Daemon>);
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.0.connections.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+struct SocketPath<'a>(&'a Path);
+
+impl Drop for SocketPath<'_> {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.0);
+    }
+}
+
+pub fn serve(paths: Paths) -> Result<()> {
+    process::harden()?;
+    unsafe { libc::umask(0o077) };
+    let _lock = paths.lock()?;
+    let key = load_or_create(&paths.vault)?;
+    let daemon = Arc::new(Daemon {
+        vault: Mutex::new(Vault::open(paths.vault.clone(), key)?),
+        auth: PeerAuthenticator::own_requirement()?,
+        approver: make_approver(&paths)?,
+        approval_gate: Mutex::new(()),
+        running: RwLock::new(()),
+        audit: Audit::open(&paths.audit)?,
+        capture: Mutex::new(CaptureState::default()),
+        clipboard: Mutex::new(Clipboard::default()),
+        changed: Condvar::new(),
+        connections: AtomicUsize::new(0),
+        paths,
+    });
+    let socket = &daemon.paths.socket;
+    match socket.symlink_metadata() {
+        Ok(metadata) => {
+            ensure!(
+                metadata.file_type().is_socket() && metadata.uid() == unsafe { libc::geteuid() },
+                "Vorhandener Socket-Pfad ist unsicher"
+            );
+            fs::remove_file(socket)?;
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error.into()),
+    }
+    let listener = UnixListener::bind(socket)
+        .map_err(|error| anyhow!("Daemon-Socket konnte nicht geöffnet werden ({error})"))?;
+    let _socket = SocketPath(socket);
+    fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
+    listener.set_nonblocking(true)?;
+    let result = daemon.listen(&listener);
+    process::stop();
+    daemon.changed.notify_all();
+    let _running = daemon.running.write().unwrap();
+    daemon.capture.lock().unwrap().chrome.close();
+    daemon.clipboard.lock().unwrap().expire(true);
+    result
+}
+
+impl Daemon {
+    fn listen(self: &Arc<Self>, listener: &UnixListener) -> Result<()> {
+        while !process::stopping() {
+            let mut busy = true;
+            if let Ok(mut capture) = self.capture.try_lock() {
+                let _ = self.refresh(&mut capture);
+                busy = capture.chrome.running();
+            }
+            if let Ok(mut clipboard) = self.clipboard.try_lock() {
+                clipboard.expire(false);
+                busy |= clipboard.active();
+            }
+            // Requests wake the poll at once. Without open work it can rest.
+            process::poll(
+                listener.as_raw_fd(),
+                libc::POLLIN,
+                if busy { 50 } else { 1000 },
+            )?;
+            match listener.accept() {
+                Ok((stream, _)) if self.connections.load(Ordering::Relaxed) < CONNECTION_LIMIT => {
+                    self.connections.fetch_add(1, Ordering::Relaxed);
+                    let connection = Connection(Arc::clone(self));
+                    let _ = thread::Builder::new().spawn(move || {
+                        connection.handle(stream);
+                    });
+                }
+                Ok(_) => (),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_capture(&self, state: &mut CaptureState, status: CaptureStatus) -> Result<()> {
+        if let Some(open) = state.open.take() {
+            state.completed.insert(open.id, status);
+            self.changed.notify_all();
+            let event = match status {
+                CaptureStatus::Stored => Some(Event::Stored),
+                CaptureStatus::Cancelled => Some(Event::Cancelled),
+                CaptureStatus::Expired => Some(Event::Expired),
+                _ => None,
+            };
+            if let Some(event) = event {
+                self.audit.named(event, &open.token.name)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn refresh(&self, state: &mut CaptureState) -> Result<()> {
+        if state.close_at.is_some_and(|at| Instant::now() >= at) {
+            state.close_at = None;
+            state.chrome.close();
+        }
+        if let Some(open) = &state.open {
+            if Instant::now() >= open.expires {
+                let finished = self.finish_capture(state, CaptureStatus::Expired);
+                state.chrome.close();
+                finished?;
+            } else {
+                match state.chrome.live_pid() {
+                    Ok(Some(_)) => (),
+                    Ok(None) => self.finish_capture(state, CaptureStatus::Cancelled)?,
+                    Err(error) => {
+                        self.finish_capture(state, CaptureStatus::Cancelled)?;
+                        state.chrome.close();
+                        return Err(error);
+                    }
+                }
+            }
+        } else {
+            state.chrome.live_pid()?;
+        }
+        Ok(())
+    }
+
+    fn request_token(&self, token: TokenRequest) -> Result<Vec<u8>> {
+        let url = token.url()?;
+        let mut state = self.capture.lock().unwrap();
+        self.refresh(&mut state)?;
+        ensure!(
+            state.open.is_none(),
+            "Es ist bereits eine Token-Anfrage offen"
+        );
+        {
+            let vault = self.vault.lock().unwrap();
+            vault.ensure_available()?;
+            ensure!(
+                !vault
+                    .secrets()
+                    .iter()
+                    .any(|entry| entry.metadata.name == token.name),
+                "Secret-Name bereits vergeben"
+            );
+        }
+        let id = random_id()?;
+        self.audit.named(Event::Requested, &token.name)?;
+        if let Err(error) = state.chrome.open(&self.paths, &url) {
+            self.audit.named(Event::Cancelled, &token.name)?;
+            return Err(error);
+        }
+        let expires_at = OffsetDateTime::now_utc() + REQUEST_LIFETIME;
+        state.close_at = None;
+        state.open = Some(OpenRequest {
+            id: id.clone(),
+            token,
+            expires: Instant::now() + REQUEST_LIFETIME,
+        });
+        Ok(protocol::encode_response(&Response::Pending {
+            request_id: &id,
+            status: CaptureStatus::Pending,
+            expires_at,
+        }))
+    }
+
+    fn wait_request(&self, id: &str, timeout: u64) -> Result<Vec<u8>> {
+        ensure!(
+            timeout <= 50,
+            "Wartezeit darf höchstens 50 Sekunden betragen"
+        );
+        let deadline = Instant::now() + Duration::from_secs(timeout);
+        let mut state = self.capture.lock().unwrap();
+        loop {
+            self.refresh(&mut state)?;
+            if let Some(&status) = state.completed.get(id) {
+                return Ok(status_response(status));
+            }
+            ensure!(
+                state.open.as_ref().is_some_and(|open| open.id == id),
+                "Unbekannte Token-Anfrage"
+            );
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || process::stopping() {
+                return Ok(status_response(CaptureStatus::Pending));
+            }
+            (state, _) = self.changed.wait_timeout(state, remaining).unwrap();
+        }
+    }
+
+    fn cancel(&self, id: &str) -> Result<Vec<u8>> {
+        let mut state = self.capture.lock().unwrap();
+        self.refresh(&mut state)?;
+        ensure!(
+            state.open.as_ref().is_some_and(|open| open.id == id),
+            "Token-Anfrage ist nicht offen"
+        );
+        let finished = self.finish_capture(&mut state, CaptureStatus::Cancelled);
+        state.chrome.close();
+        finished?;
+        Ok(status_response(CaptureStatus::Cancelled))
+    }
+
+    fn check_capture_peer(
+        &self,
+        state: &mut CaptureState,
+        stream: &UnixStream,
+        pid: libc::pid_t,
+    ) -> Result<()> {
+        let parent = parent_pid(pid).ok();
+        ensure!(
+            parent.is_some()
+                && state.chrome.live_pid()? == parent
+                && self.auth.check(stream)? == pid,
+            "Token-Empfang ist nur über das gestartete Chrome zulässig"
+        );
+        Ok(())
+    }
+
+    fn current_capture(&self, stream: &UnixStream, pid: libc::pid_t) -> Result<Vec<u8>> {
+        let mut state = self.capture.lock().unwrap();
+        self.refresh(&mut state)?;
+        self.check_capture_peer(&mut state, stream, pid)?;
+        let capture = state.open.as_ref().map(|open| CaptureInfo {
+            request_id: &open.id,
+            name: &open.token.name,
+            permissions: &open.token.permissions,
+            expires_in_days: open.token.expires_in_days,
+        });
+        Ok(protocol::encode_response(&Response::CurrentCapture(
+            capture,
+        )))
+    }
+
+    fn receive_token(
+        &self,
+        stream: &UnixStream,
+        pid: libc::pid_t,
+        id: &str,
+        value: SecretValue,
+    ) -> Result<Vec<u8>> {
+        let mut state = self.capture.lock().unwrap();
+        self.refresh(&mut state)?;
+        self.check_capture_peer(&mut state, stream, pid)?;
+        let open = state
+            .open
+            .as_ref()
+            .filter(|open| open.id == id)
+            .ok_or_else(|| anyhow!("Token-Anfrage ist nicht offen"))?;
+        ensure!(valid_value(value.expose()), "Ungültiges GitHub-Tokenformat");
+        let now = now();
+        let secret = Secret {
+            metadata: SecretMetadata {
+                id: random_id()?,
+                name: open.token.name.clone(),
+                provider: "github".into(),
+                created_at: now,
+                expires_at: Some(now + time::Duration::days(open.token.expires_in_days.into())),
+                requested_permissions: open.token.permissions.clone(),
+                resource_owner: open.token.resource_owner.clone(),
+                note: Some(open.token.description.clone()).filter(|note| !note.is_empty()),
+            },
+            value,
+        };
+        // The request stays open on failure. GitHub shows the token only once,
+        // so the extension must be able to try again.
+        self.vault
+            .lock()
+            .unwrap()
+            .insert(secret)
+            .map_err(|_| anyhow!("Token konnte nicht im Tresor gespeichert werden"))?;
+        state.close_at = Some(Instant::now() + CLOSE_DELAY);
+        self.finish_capture(&mut state, CaptureStatus::Stored)?;
+        Ok(status_response(CaptureStatus::Stored))
+    }
+
+    fn run(&self, request: RunRequest) -> Result<Vec<u8>> {
+        let prepared = Prepared::new(request, &self.paths)?;
+        let gate = self.approval_gate.lock().unwrap();
+        ensure!(!process::stopping(), "Daemon wird beendet");
+        let (mut approval, reason, names, audit_program, approval_redactor) = {
+            let vault = self.vault.lock().unwrap();
+            let selected = prepared.select(&vault)?;
+            let approval = prepared.approval(&selected);
+            let needs_prompt = !vault
+                .approvals()
+                .iter()
+                .any(|stored| stored.key == approval.key);
+            let names = selected
+                .iter()
+                .map(|(_, secret)| secret.metadata.name.clone())
+                .collect::<Vec<_>>();
+            let redactor = Redactor::new(vault.secrets())?;
+            let program = redactor.text(&prepared.program.to_string_lossy());
+            let reason = needs_prompt.then(|| prepared.reason(&selected, &approval));
+            (approval, reason, names, program, redactor)
+        };
+        let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
+        let argv_sha256 = prepared.argv_hash();
+        let audit = |event, exit_code| {
+            self.audit.record(
+                event,
+                Context {
+                    names: &refs,
+                    program: Some(&audit_program),
+                    argv_sha256: Some(&argv_sha256),
+                    exit_code,
+                },
+            )
+        };
+        let needs_prompt = reason.is_some();
+        if let Some(reason) = reason
+            && self.approver.approve_run(&reason, &approval_redactor) != ApprovalResult::Granted
+        {
+            audit(Event::ApprovalDenied, None)?;
+            return Err(anyhow!("Freigabe abgelehnt"));
+        }
+        drop(approval_redactor);
+        let _running = self.running.read().unwrap();
+        ensure!(!process::stopping(), "Daemon wird beendet");
+        let (running, redactor) = {
+            let mut vault = self.vault.lock().unwrap();
+            let selected = prepared.select(&vault)?;
+            ensure!(
+                selected
+                    .iter()
+                    .map(|(_, secret)| &secret.metadata.id)
+                    .eq(&approval.secret_ids),
+                "Secret-Zuordnung wurde geändert"
+            );
+            if needs_prompt {
+                audit(Event::ApprovalGranted, None)?;
+                approval.created_at = now();
+                vault.remember(approval)?;
+            } else {
+                ensure!(
+                    vault
+                        .approvals()
+                        .iter()
+                        .any(|stored| stored.key == approval.key),
+                    "Freigabe wurde gelöscht"
+                );
+            }
+            let redactor = Redactor::new(vault.secrets())?;
+            (prepared.start(&selected)?, redactor)
+        };
+        drop(gate);
+        let finished = running.finish(redactor);
+        audit(
+            Event::Run,
+            finished.as_ref().ok().and_then(|output| output.exit_code),
+        )?;
+        Ok(protocol::encode_run_output(finished?))
+    }
+
+    fn find(&self, name: &str) -> Result<Arc<Secret>> {
+        ensure!(valid_name(name), "Ungültiger Secret-Verweis");
+        let vault = self.vault.lock().unwrap();
+        vault.ensure_available()?;
+        vault
+            .secrets()
+            .iter()
+            .find(|secret| secret.metadata.name == name)
+            .cloned()
+            .ok_or_else(|| anyhow!("Unbekanntes Secret „{name}“"))
+    }
+
+    fn confirm(&self, name: &str, action: &str) -> Result<()> {
+        let reason = format!("das Secret {} {action}", quote(name));
+        if self.approver.approve(&reason) != ApprovalResult::Granted {
+            self.audit.named(Event::ApprovalDenied, name)?;
+            return Err(anyhow!("Freigabe abgelehnt"));
+        }
+        self.audit.named(Event::ApprovalGranted, name)
+    }
+
+    fn add(
+        &self,
+        name: String,
+        value: SecretValue,
+        days: Option<u16>,
+        note: String,
+    ) -> Result<Vec<u8>> {
+        ensure!(valid_name(&name), "Ungültiger Secret-Name");
+        ensure!(
+            note.chars().count() <= 200 && !note.chars().any(char::is_control),
+            "Ungültige Notiz"
+        );
+        let (value, provider) = checked(value)?;
+        let created_at = now();
+        let secret = Secret {
+            metadata: SecretMetadata {
+                id: random_id()?,
+                name: name.clone(),
+                provider: provider.into(),
+                created_at,
+                expires_at: expiry(created_at, days)?,
+                requested_permissions: Default::default(),
+                resource_owner: None,
+                note: Some(note).filter(|note| !note.is_empty()),
+            },
+            value,
+        };
+        self.vault.lock().unwrap().insert(secret)?;
+        self.audit.named(Event::Added, &name)?;
+        Ok(ok_response())
+    }
+
+    fn replace(&self, name: &str, value: SecretValue, days: Option<u16>) -> Result<Vec<u8>> {
+        let (value, provider) = checked(value)?;
+        let mut metadata = self.find(name)?.metadata.clone();
+        metadata.expires_at = expiry(now(), days)?;
+        metadata.provider = provider.into();
+        self.confirm(name, "durch einen neuen Wert ersetzen")?;
+        let id = metadata.id.clone();
+        self.vault
+            .lock()
+            .unwrap()
+            .replace(&id, Secret { metadata, value })?;
+        self.audit.named(Event::Replaced, name)?;
+        Ok(ok_response())
+    }
+
+    fn copy(&self, name: &str) -> Result<Vec<u8>> {
+        let id = self.find(name)?.metadata.id.clone();
+        self.confirm(name, "in die Zwischenablage kopieren")?;
+        let secret = self.find(name)?;
+        ensure!(secret.metadata.id == id, "Secret wurde geändert");
+        ensure!(
+            self.clipboard
+                .lock()
+                .unwrap()
+                .copy(secret.value.expose(), clipboard::LIFETIME),
+            "Zwischenablage ist nicht verfügbar"
+        );
+        self.audit.named(Event::Copied, name)?;
+        Ok(protocol::encode_response(&Response::Copied {
+            clears_in_secs: clipboard::LIFETIME.as_secs(),
+        }))
+    }
+
+    fn remove(&self, name: &str) -> Result<Vec<u8>> {
+        let id = self.find(name)?.metadata.id.clone();
+        self.confirm(name, "aus dem Tresor entfernen")?;
+        self.vault.lock().unwrap().remove(&id)?;
+        self.audit.named(Event::Removed, name)?;
+        Ok(ok_response())
+    }
+
+    #[cfg(feature = "testing")]
+    fn seed(&self, name: String, value: SecretValue) -> Result<Vec<u8>> {
+        ensure!(
+            valid_name(&name) && !value.expose().is_empty() && !value.expose().contains('\0'),
+            "Ungültiges Test-Secret"
+        );
+        let now = OffsetDateTime::now_utc();
+        let secret = Secret {
+            metadata: SecretMetadata {
+                id: random_id()?,
+                name,
+                provider: "github".into(),
+                created_at: now,
+                expires_at: Some(now + time::Duration::days(1)),
+                requested_permissions: Default::default(),
+                resource_owner: None,
+                note: None,
+            },
+            value,
+        };
+        self.vault.lock().unwrap().insert(secret)?;
+        Ok(ok_response())
+    }
+
+    fn dispatch(&self, request: Request, stream: &UnixStream, pid: libc::pid_t) -> Result<Vec<u8>> {
+        match request {
+            Request::Status => Ok(protocol::encode_response(&Response::Status {
+                status: "running",
+                version: env!("CARGO_PKG_VERSION"),
+            })),
+            Request::List => {
+                let vault = self.vault.lock().unwrap();
+                vault.ensure_available()?;
+                Ok(protocol::encode_response(&Response::List {
+                    secrets: vault
+                        .secrets()
+                        .iter()
+                        .map(|entry| &entry.metadata)
+                        .collect(),
+                }))
+            }
+            Request::RequestGithubToken { token } => self.request_token(token),
+            Request::WaitRequest {
+                request_id,
+                timeout_secs,
+            } => self.wait_request(&request_id, timeout_secs),
+            Request::CurrentCapture => self.current_capture(stream, pid),
+            Request::Capture { request_id, value } => {
+                self.receive_token(stream, pid, &request_id, value)
+            }
+            Request::CancelRequest { request_id } => self.cancel(&request_id),
+            Request::Run { run } => self.run(run),
+            Request::Add {
+                name,
+                value,
+                expires_in_days,
+                note,
+            } => self.add(name, value, expires_in_days, note),
+            Request::Replace {
+                name,
+                value,
+                expires_in_days,
+            } => self.replace(&name, value, expires_in_days),
+            Request::Copy { name } => self.copy(&name),
+            Request::Remove { name } => self.remove(&name),
+            Request::History { limit } => Ok(protocol::encode_response(&Response::History {
+                history: self.audit.history(limit.min(1000))?,
+            })),
+            Request::ForgetApproval { key } => {
+                self.vault.lock().unwrap().forget(&key)?;
+                self.audit
+                    .record(Event::ApprovalRemoved, Context::default())?;
+                Ok(ok_response())
+            }
+            Request::ListApprovals => {
+                let vault = self.vault.lock().unwrap();
+                vault.ensure_available()?;
+                let redactor = Redactor::new(vault.secrets())?;
+                let mut approvals = vault.approvals().to_vec();
+                for approval in &mut approvals {
+                    for argument in &mut approval.argv {
+                        *argument = redactor.text(argument);
+                    }
+                    approval.cwd = redactor.text(&approval.cwd);
+                }
+                Ok(protocol::encode_response(&Response::Approvals {
+                    approvals: &approvals,
+                }))
+            }
+            Request::ClearApprovals => {
+                self.vault.lock().unwrap().clear_approvals()?;
+                self.audit
+                    .record(Event::ApprovalsCleared, Context::default())?;
+                Ok(ok_response())
+            }
+            #[cfg(feature = "testing")]
+            Request::TestSeed { name, value } => self.seed(name, value),
+        }
+    }
+}
+
+impl Connection {
+    fn handle(&self, mut stream: UnixStream) {
+        let Ok(pid) = self.0.auth.check(&stream) else {
+            return;
+        };
+        let response = match protocol::read_request(&mut stream)
+            .and_then(|request| self.0.dispatch(request, &stream, pid))
+        {
+            Ok(response) => response,
+            Err(error) => protocol::encode_response(&Response::Error {
+                error: &error.to_string(),
+            }),
+        };
+        let _ = protocol::write_frame(&mut stream, &response);
+    }
+}
+
+/// Checks a value the user entered and names the service it belongs to.
+fn checked(value: SecretValue) -> Result<(SecretValue, &'static str)> {
+    let text = value.expose().trim();
+    ensure!(
+        (VALUE_MIN..=VALUE_MAX).contains(&text.len()),
+        "Der Wert muss zwischen {VALUE_MIN} Zeichen und 64 KiB lang sein"
+    );
+    ensure!(
+        !text.contains('\0'),
+        "Der Wert enthält ein ungültiges Zeichen"
+    );
+    let provider = detect::identify(text).unwrap_or("other");
+    let mut clean = Zeroizing::new(String::with_capacity(text.len() + 1));
+    clean.push_str(text);
+    if provider == "private-key" {
+        // OpenSSH rejects a key file without the final line break.
+        clean.push('\n');
+    }
+    Ok((SecretValue::new(clean), provider))
+}
+
+fn expiry(from: OffsetDateTime, days: Option<u16>) -> Result<Option<OffsetDateTime>> {
+    ensure!(
+        days.is_none_or(|days| (1..=3660).contains(&days)),
+        "Ungültige Laufzeit"
+    );
+    Ok(days.map(|days| from + time::Duration::days(days.into())))
+}
+
+fn ok_response() -> Vec<u8> {
+    protocol::encode_response(&Response::Ok { ok: true })
+}
+
+fn status_response(status: CaptureStatus) -> Vec<u8> {
+    protocol::encode_response(&Response::CaptureStatus {
+        status,
+        message: status.message(),
+    })
+}

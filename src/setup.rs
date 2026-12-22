@@ -1,0 +1,516 @@
+//! Installation, removal and self-check for the current user.
+
+use std::{
+    ffi::OsStr,
+    fs::{self, DirBuilder, OpenOptions},
+    io::{self, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use serde_json::json;
+
+use crate::{
+    approval::{ApprovalResult, make_approver, quote},
+    chrome, client, keychain,
+    native_host::{EXTENSION_ID, origin},
+    paths::Paths,
+    peer,
+};
+
+const LABEL: &str = "dev.keyferry.daemon";
+const HOST: &str = "dev.keyferry.host";
+
+/// Everything outside the base directory.
+struct Home {
+    agent: PathBuf,
+    app: PathBuf,
+    link: PathBuf,
+    claude_skill: PathBuf,
+    codex_skill: PathBuf,
+}
+
+impl Home {
+    fn new(_paths: &Paths) -> Result<Self> {
+        #[cfg(feature = "testing")]
+        let home = _paths.base.join("home");
+        #[cfg(not(feature = "testing"))]
+        let home = crate::paths::user()?.home;
+        Ok(Self {
+            agent: home.join(format!("Library/LaunchAgents/{LABEL}.plist")),
+            app: home.join("Applications/Keyferry.app"),
+            link: home.join(".local/bin/keyferry"),
+            claude_skill: home.join(".claude/skills/keyferry"),
+            codex_skill: home.join(".codex/skills/keyferry"),
+        })
+    }
+}
+
+fn host_manifest(paths: &Paths) -> PathBuf {
+    paths
+        .chrome_profile
+        .join(format!("NativeMessagingHosts/{HOST}.json"))
+}
+
+fn private_dir(path: &Path) -> Result<()> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+        .with_context(|| format!("Ordner konnte nicht angelegt werden: {}", path.display()))
+}
+
+/// Replaces a file in one step. A running program keeps its old copy.
+fn write(path: &Path, content: &[u8], mode: u32) -> Result<()> {
+    let folder = path.parent().ok_or_else(|| anyhow!("Ungültiger Pfad"))?;
+    private_dir(folder)?;
+    let temporary = folder.join(format!(".keyferry-{}", keychain::random_id()?));
+    let result = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&temporary)
+        .and_then(|mut file| file.write_all(content))
+        .and_then(|()| fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result.with_context(|| format!("Datei konnte nicht geschrieben werden: {}", path.display()))
+}
+
+/// Removes a file, link or folder without following links. Missing is fine.
+fn remove(path: &Path) -> Result<()> {
+    let attempt = || match path.symlink_metadata() {
+        Ok(found) if found.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) => Err(error),
+    };
+    let mut result = attempt();
+    // Chrome may still write to its profile while it shuts down.
+    for _ in 0..20 {
+        if !matches!(&result, Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+        result = attempt();
+    }
+    match result {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("Konnte nicht entfernt werden: {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `ditto` keeps the signature of an app bundle intact.
+fn replace_folder(from: &Path, to: &Path) -> Result<()> {
+    let folder = to.parent().ok_or_else(|| anyhow!("Ungültiger Pfad"))?;
+    private_dir(folder)?;
+    let temporary = folder.join(format!(".keyferry-{}", keychain::random_id()?));
+    let copied = quiet(Command::new("/usr/bin/ditto").arg(from).arg(&temporary));
+    if !copied {
+        let _ = remove(&temporary);
+        bail!("Konnte nicht kopiert werden: {}", from.display());
+    }
+    remove(to)?;
+    fs::rename(&temporary, to)?;
+    Ok(())
+}
+
+fn quiet(command: &mut Command) -> bool {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn signed_by_developer(path: &Path) -> bool {
+    quiet(
+        Command::new("/usr/bin/codesign")
+            .args(["--verify", "--strict", "-R=anchor apple generic"])
+            .arg(path),
+    )
+}
+
+/// PATH of the user's login shell, because launchd starts us without it.
+fn login_path() -> Option<String> {
+    const MARK: &str = "__keyferry__";
+    let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
+    let mut child = Command::new(shell)
+        .args(["-ilc", &format!("printf '{MARK}%s{MARK}' \"$PATH\"")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.try_wait().ok()?.is_none() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let output = String::from_utf8(child.wait_with_output().ok()?.stdout).ok()?;
+    let path = output.split(MARK).nth(1)?;
+    let mut seen = Vec::new();
+    for entry in path.split(':').filter(|entry| entry.starts_with('/')) {
+        if !seen.contains(&entry) {
+            seen.push(entry);
+        }
+    }
+    (!seen.is_empty()).then(|| seen.join(":"))
+}
+
+fn xml(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn launch_agent(paths: &Paths) -> String {
+    let binary = xml(&paths.installed_binary().to_string_lossy());
+    let log = xml(&paths.base.join("daemon.log").to_string_lossy());
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{LABEL}</string>
+  <key>ProgramArguments</key><array><string>{binary}</string><string>daemon</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>StandardErrorPath</key><string>{log}</string>
+</dict>
+</plist>
+"#
+    )
+}
+
+fn domain() -> String {
+    format!("gui/{}", unsafe { libc::geteuid() })
+}
+
+fn launchctl(arguments: &[&OsStr]) -> bool {
+    quiet(Command::new("/bin/launchctl").args(arguments))
+}
+
+fn loaded() -> bool {
+    launchctl(&["print".as_ref(), format!("{}/{LABEL}", domain()).as_ref()])
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        ensure!(Instant::now() < deadline, "{what}");
+        thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+fn stop_daemon() -> Result<()> {
+    if loaded() {
+        launchctl(&["bootout".as_ref(), format!("{}/{LABEL}", domain()).as_ref()]);
+        wait_until("Der alte Daemon lässt sich nicht beenden", || !loaded())?;
+    }
+    Ok(())
+}
+
+fn running() -> bool {
+    client::request(json!({"type": "Status"})).is_ok()
+}
+
+struct Options {
+    from: PathBuf,
+    claude: bool,
+    codex: bool,
+    allow_adhoc: bool,
+    launchd: bool,
+}
+
+/// Tests run the daemon themselves.
+fn with_launchd(arguments: &[&str]) -> bool {
+    !(cfg!(feature = "testing") && arguments.contains(&"--no-launchd"))
+}
+
+fn options(arguments: &[&str]) -> Result<Options> {
+    let mut options = Options {
+        from: PathBuf::new(),
+        claude: false,
+        codex: false,
+        allow_adhoc: false,
+        launchd: with_launchd(arguments),
+    };
+    let mut rest = arguments.iter();
+    while let Some(&argument) = rest.next() {
+        match argument {
+            "--from" => {
+                options.from = rest
+                    .next()
+                    .ok_or_else(|| anyhow!("--from braucht einen Ordner"))?
+                    .into()
+            }
+            "--claude" => options.claude = true,
+            "--codex" => options.codex = true,
+            "--allow-adhoc" => options.allow_adhoc = true,
+            "--no-launchd" if cfg!(feature = "testing") => (),
+            other => bail!("Unbekannte Option: {other}"),
+        }
+    }
+    ensure!(
+        options.from.join("extension/manifest.json").is_file(),
+        "Bitte über scripts/install.sh installieren"
+    );
+    Ok(options)
+}
+
+pub fn setup(arguments: &[&str]) -> Result<()> {
+    ensure!(
+        unsafe { libc::geteuid() } != 0,
+        "Bitte nicht als root installieren"
+    );
+    let options = options(arguments)?;
+    let own = std::env::current_exe()?;
+    ensure!(
+        options.allow_adhoc || signed_by_developer(&own),
+        "keyferry ist nicht mit einem Entwicklerzertifikat signiert. Der Schlüsselbund würde nach jedem neuen Build erneut nachfragen. Trotzdem installieren: --allow-adhoc"
+    );
+    let paths = Paths::discover()?;
+    let home = Home::new(&paths)?;
+    let binary = paths.installed_binary();
+
+    private_dir(&paths.base)?;
+    if own != binary {
+        write(&binary, &fs::read(&own)?, 0o700)?;
+    }
+    replace_folder(&options.from.join("extension"), &paths.extension)?;
+    if let Some(path) = login_path() {
+        write(
+            &paths.config,
+            &serde_json::to_vec_pretty(&json!({"path": path}))?,
+            0o600,
+        )?;
+    }
+    private_dir(&paths.chrome_profile)?;
+    write(
+        &host_manifest(&paths),
+        &serde_json::to_vec_pretty(&json!({
+            "name": HOST,
+            "description": "Keyferry",
+            "path": binary,
+            "type": "stdio",
+            "allowed_origins": [origin()],
+        }))?,
+        0o600,
+    )?;
+    let app = options.from.join("Keyferry.app");
+    if app.is_dir() {
+        replace_folder(&app, &home.app)?;
+    }
+    if home.link.parent().is_some_and(Path::is_dir)
+        && home
+            .link
+            .symlink_metadata()
+            .map_or(true, |found| found.is_symlink())
+    {
+        remove(&home.link)?;
+        symlink(&binary, &home.link)?;
+    }
+    write(&home.agent, launch_agent(&paths).as_bytes(), 0o644)?;
+    if options.launchd {
+        stop_daemon()?;
+        ensure!(
+            launchctl(&["bootstrap".as_ref(), domain().as_ref(), home.agent.as_ref()]),
+            "Der Daemon konnte nicht bei launchd angemeldet werden"
+        );
+        wait_until(
+            "Der Daemon antwortet nicht. Hilfe: keyferry doctor",
+            running,
+        )?;
+    }
+    println!("✓ Keyferry ist installiert.");
+
+    let skill = fs::read(options.from.join("skills/keyferry/SKILL.md"))?;
+    for (wanted, client, name, target) in [
+        (options.claude, "claude", "Claude Code", &home.claude_skill),
+        (options.codex, "codex", "Codex", &home.codex_skill),
+    ] {
+        if wanted {
+            write(&target.join("SKILL.md"), &skill, 0o644)?;
+            register(client, &binary)?;
+            println!("✓ {name} kennt Keyferry (MCP-Server und Skill). Neue Sitzungen benutzen es.");
+        }
+    }
+    if app.is_dir() {
+        println!(
+            "  Tresor öffnen: open {}",
+            quote(&home.app.to_string_lossy())
+        );
+    }
+    Ok(())
+}
+
+fn register(client: &str, binary: &Path) -> Result<()> {
+    if !quiet(Command::new(client).arg("--version")) {
+        bail!("{client} wurde nicht gefunden");
+    }
+    let scope: &[&str] = if client == "claude" {
+        &["--scope", "user"]
+    } else {
+        &[]
+    };
+    // An older entry may point elsewhere; adding does not replace it.
+    quiet(
+        Command::new(client)
+            .args(["mcp", "remove"])
+            .args(scope)
+            .arg("keyferry"),
+    );
+    ensure!(
+        quiet(
+            Command::new(client)
+                .args(["mcp", "add"])
+                .args(scope)
+                .args(["keyferry", "--"])
+                .arg(binary)
+                .arg("mcp")
+        ),
+        "{client} hat den MCP-Server nicht angenommen"
+    );
+    Ok(())
+}
+
+pub fn uninstall(arguments: &[&str]) -> Result<()> {
+    let mut delete_data = false;
+    let launchd = with_launchd(arguments);
+    for &argument in arguments {
+        match argument {
+            "--delete-data" => delete_data = true,
+            "--no-launchd" if cfg!(feature = "testing") => (),
+            other => bail!("Unbekannte Option: {other}"),
+        }
+    }
+    let paths = Paths::discover()?;
+    let home = Home::new(&paths)?;
+    if delete_data {
+        ensure!(
+            make_approver(&paths)?.approve("alle Secrets und den Tresor endgültig löschen")
+                == ApprovalResult::Granted,
+            "Freigabe abgelehnt"
+        );
+    }
+    if launchd {
+        stop_daemon()?;
+    }
+    if delete_data {
+        // The keychain checks who asks, so our binary must still exist.
+        keychain::delete(&paths.vault)?;
+    }
+    for (client, skill) in [("claude", &home.claude_skill), ("codex", &home.codex_skill)] {
+        if skill.is_dir() {
+            let scope: &[&str] = if client == "claude" {
+                &["--scope", "user"]
+            } else {
+                &[]
+            };
+            quiet(
+                Command::new(client)
+                    .args(["mcp", "remove"])
+                    .args(scope)
+                    .arg("keyferry"),
+            );
+            remove(skill)?;
+        }
+    }
+    if home
+        .link
+        .read_link()
+        .is_ok_and(|target| target == paths.installed_binary())
+    {
+        remove(&home.link)?;
+    }
+    for path in [
+        &home.agent,
+        &home.app,
+        &paths.extension,
+        &paths.base.join("bin"),
+        &host_manifest(&paths),
+    ] {
+        remove(path)?;
+    }
+    if delete_data {
+        for path in [
+            &paths.vault,
+            &paths.chrome_profile,
+            &paths.audit,
+            &paths.config,
+        ] {
+            remove(path)?;
+        }
+        remove(&paths.base.join("daemon.log"))?;
+        println!("✓ Keyferry und alle Secrets sind gelöscht.");
+    } else {
+        println!("✓ Keyferry ist entfernt. Dein verschlüsselter Tresor bleibt in:");
+        println!("  {}", paths.base.display());
+        println!("  Auch den Tresor löschen: vorher keyferry uninstall --delete-data benutzen.");
+    }
+    Ok(())
+}
+
+pub fn doctor() -> Result<bool> {
+    let paths = Paths::discover()?;
+    let home = Home::new(&paths)?;
+    let binary = paths.installed_binary();
+    let manifest = fs::read_to_string(host_manifest(&paths)).unwrap_or_default();
+    let reinstall = "scripts/install.sh erneut ausführen";
+    let checks = [
+        ("Programm installiert", binary.is_file(), reinstall),
+        (
+            "Programm signiert",
+            signed_by_developer(&binary),
+            "Apple-Entwicklerzertifikat in Xcode anlegen, dann neu installieren",
+        ),
+        (
+            "Chrome-Erweiterung installiert",
+            paths.extension.join("manifest.json").is_file(),
+            reinstall,
+        ),
+        (
+            "Chrome darf Keyferry ansprechen",
+            manifest.contains(EXTENSION_ID),
+            reinstall,
+        ),
+        (
+            "Google Chrome gefunden",
+            peer::verify_chrome(Path::new(chrome::APP)).is_ok(),
+            "Google Chrome in /Applications installieren",
+        ),
+        (
+            "Daemon angemeldet",
+            home.agent.is_file() && loaded(),
+            reinstall,
+        ),
+        (
+            "Daemon antwortet",
+            running(),
+            "Protokoll ansehen: ~/Library/Application Support/Keyferry/daemon.log",
+        ),
+    ];
+    for (name, passed, hint) in &checks {
+        if *passed {
+            println!("✓ {name}");
+        } else {
+            println!("✗ {name}\n  → {hint}");
+        }
+    }
+    Ok(checks.iter().all(|(_, passed, _)| *passed))
+}

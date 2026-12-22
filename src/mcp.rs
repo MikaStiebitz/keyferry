@@ -1,0 +1,171 @@
+//! MCP server over stdio. Agents see names, metadata and redacted output.
+
+use std::collections::BTreeMap;
+
+use anyhow::{Result, anyhow};
+use rmcp::{
+    ServerHandler, ServiceExt,
+    handler::server::wrapper::Parameters,
+    model::{CallToolResult, ContentBlock},
+    schemars::{self, JsonSchema},
+    tool, tool_handler, tool_router,
+    transport::stdio,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::client;
+
+const WAIT_SECS: u64 = 45;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TokenParams {
+    /// Name for the new secret: lowercase letters, digits and hyphens, at most 40 characters, for example "github-docs-1".
+    name: String,
+    /// GitHub fine-grained permissions with their level (read, write or admin), for example {"contents": "read"}. Ask for as little as possible.
+    permissions: BTreeMap<String, String>,
+    /// Lifetime in days, 1 to 366. Default 30.
+    expires_in_days: Option<u16>,
+    /// What the token is for. Shown on GitHub, at most 200 characters.
+    description: Option<String>,
+    /// User or organization that owns the repositories. Default: the user's own account.
+    resource_owner: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListParams {
+    /// A request_id from request_github_token. Waits up to 45 seconds for that request to finish.
+    wait_for_request: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RunParams {
+    /// Program and arguments, one list item each. No shell is involved.
+    argv: Vec<String>,
+    /// Environment variable name mapped to the name of a secret, for example {"GH_TOKEN": "github-docs-1"}.
+    env: BTreeMap<String, String>,
+    /// Absolute working directory. Default: the directory this server runs in.
+    cwd: Option<String>,
+    /// Time limit in seconds, 1 to 600. Default 120.
+    timeout_secs: Option<u64>,
+}
+
+#[derive(Clone)]
+struct Keyferry;
+
+/// Problems become tool results, so the agent can read and act on them.
+async fn respond(work: impl FnOnce() -> Result<Value> + Send + 'static) -> CallToolResult {
+    let result = tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|_| Err(anyhow!("Interner Fehler")));
+    match result {
+        Ok(value) => CallToolResult::structured(value),
+        Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
+    }
+}
+
+/// Leaves out what was not given, so the daemon applies its defaults.
+fn message(kind: &str, fields: Value) -> Value {
+    let mut message = fields;
+    if let Some(fields) = message.as_object_mut() {
+        fields.retain(|_, value| !value.is_null());
+        fields.insert("type".into(), kind.into());
+    }
+    message
+}
+
+#[tool_router]
+impl Keyferry {
+    #[tool(
+        description = "Ask the user to create a GitHub token. Opens a Chrome window with GitHub's form filled in; the user signs in, picks the repositories and clicks \"Generate token\". Keyferry stores the token under `name` and never returns its value. Returns at once with a request_id: tell the user about the window, then call list_secrets with wait_for_request.",
+        annotations(
+            title = "Request a GitHub token",
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn request_github_token(&self, Parameters(p): Parameters<TokenParams>) -> CallToolResult {
+        respond(move || {
+            client::request(message(
+                "RequestGithubToken",
+                json!({
+                    "name": p.name,
+                    "permissions": p.permissions,
+                    "expires_in_days": p.expires_in_days,
+                    "description": p.description,
+                    "resource_owner": p.resource_owner,
+                }),
+            ))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "List the names and metadata of all stored secrets. Values are never returned. With wait_for_request it also waits for that token request and reports its status: pending, stored, expired or cancelled.",
+        annotations(title = "List secrets", read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_secrets(&self, Parameters(p): Parameters<ListParams>) -> CallToolResult {
+        respond(move || {
+            let status = p
+                .wait_for_request
+                .map(|id| {
+                    client::request(json!({
+                        "type": "WaitRequest", "request_id": id, "timeout_secs": WAIT_SECS,
+                    }))
+                })
+                .transpose()?;
+            let mut reply = client::request(json!({"type": "List"}))?;
+            if let Some(status) = status {
+                reply["request"] = status;
+            }
+            Ok(reply)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Run a program with stored secrets in its environment and return its output with all secret values redacted. The user confirms each new combination of command, directory and secrets with Touch ID; the exact same command then runs without asking again, so keep command lines stable. Never build a command that prints, encodes or saves a secret.",
+        annotations(
+            title = "Run a command with secrets",
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn run_with_secrets(&self, Parameters(p): Parameters<RunParams>) -> CallToolResult {
+        respond(move || {
+            let cwd = match p.cwd {
+                Some(cwd) => cwd,
+                None => std::env::current_dir()?
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| anyhow!("Arbeitsordner ist kein gültiges UTF-8"))?,
+            };
+            client::request(message(
+                "Run",
+                json!({"argv": p.argv, "env": p.env, "cwd": cwd, "timeout_secs": p.timeout_secs}),
+            ))
+        })
+        .await
+    }
+}
+
+#[tool_handler(
+    name = "keyferry",
+    instructions = "Keyferry holds the user's API keys and tokens. Use it whenever a command needs a credential, instead of asking the user to paste one or reading .env files. You work with names only; values are never shown to you. Start with list_secrets."
+)]
+impl ServerHandler for Keyferry {}
+
+pub fn serve() -> Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            Keyferry.serve(stdio()).await?.waiting().await?;
+            Ok(())
+        })
+}

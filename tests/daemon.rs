@@ -1,0 +1,471 @@
+#![cfg(feature = "testing")]
+
+use std::{
+    ffi::{CStr, OsStr},
+    fs,
+    io::{Read, Write},
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    ptr,
+    sync::OnceLock,
+    thread,
+    time::{Duration, Instant},
+};
+
+use core_foundation::base::TCFType;
+use core_foundation_sys::base::CFRelease;
+use security_framework::os::macos::keychain::SecKeychain;
+use security_framework_sys::{
+    base::errSecItemNotFound, keychain::SecKeychainFindGenericPassword,
+    keychain_item::SecKeychainItemDelete,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tempfile::TempDir;
+
+const BINARY: &str = env!("CARGO_BIN_EXE_keyferry");
+const SERVICE: &str = "dev.keyferry.testing.master-key";
+const VALUE: &str = "github_pat_Az_TOKENVALUE_1234567890_xqYgDLaBcDeFG";
+const NAME: &str = "test-token";
+
+struct Fixture {
+    directory: TempDir,
+    daemon: Child,
+}
+
+impl Fixture {
+    fn start(approval: &str) -> Self {
+        let directory = tempfile::Builder::new()
+            .prefix("kf-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let daemon = Command::new(BINARY)
+            .arg("daemon")
+            .env("KEYFERRY_HOME", directory.path())
+            .env("KEYFERRY_TEST_APPROVAL", approval)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut fixture = Self { directory, daemon };
+        poll(Duration::from_secs(5), || {
+            if let Some(status) = fixture.daemon.try_wait().unwrap() {
+                let mut error = String::new();
+                fixture
+                    .daemon
+                    .stderr
+                    .take()
+                    .unwrap()
+                    .read_to_string(&mut error)
+                    .unwrap();
+                panic!("daemon exited during startup ({status}): {error}");
+            }
+            fixture
+                .path()
+                .join("daemon.sock")
+                .symlink_metadata()
+                .is_ok_and(|metadata| metadata.permissions().mode() & 0o777 == 0o600)
+        });
+        fixture
+    }
+
+    fn path(&self) -> &Path {
+        self.directory.path()
+    }
+
+    fn request(&self, request: Value) -> Value {
+        let mut client = Command::new(BINARY)
+            .arg("raw-request")
+            .env("KEYFERRY_HOME", self.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        client
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&serde_json::to_vec(&request).unwrap())
+            .unwrap();
+        let output = client.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn seed(&self) {
+        assert_eq!(
+            self.request(json!({"type": "TestSeed", "name": NAME, "value": VALUE})),
+            json!({"ok": true})
+        );
+    }
+
+    fn run(&self, argv: &[&str], timeout: u64) -> Value {
+        self.request(json!({"type": "Run", "argv": argv, "cwd": self.path(), "env": {"T": NAME}, "timeout_secs": timeout }))
+    }
+
+    fn approvals(&self) -> Vec<String> {
+        fs::read_to_string(self.path().join("test-approvals.log"))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if self.daemon.try_wait().ok().flatten().is_none() {
+            unsafe { libc::kill(self.daemon.id() as i32, libc::SIGTERM) };
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                if self.daemon.try_wait().ok().flatten().is_some() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            if self.daemon.try_wait().ok().flatten().is_none() {
+                let _ = self.daemon.kill();
+            }
+            let _ = self.daemon.wait();
+        }
+        let result = delete_key(self.path());
+        if let Err(message) = result {
+            if thread::panicking() {
+                eprintln!("{message}");
+            } else {
+                panic!("{message}");
+            }
+        }
+    }
+}
+
+fn delete_key(base: &Path) -> Result<(), String> {
+    static KEYCHAIN: OnceLock<PathBuf> = OnceLock::new();
+    let login = KEYCHAIN.get_or_init(|| unsafe {
+        let account = libc::getpwuid(libc::geteuid());
+        assert!(!account.is_null());
+        Path::new(OsStr::from_bytes(
+            CStr::from_ptr((*account).pw_dir).to_bytes(),
+        ))
+        .join("Library/Keychains/login.keychain-db")
+    });
+    let vault = base.join("vault.bin");
+    let account = hex::encode(&Sha256::digest(vault.as_os_str().as_bytes())[..16]);
+    let keychain = SecKeychain::open(login)
+        .map_err(|error| format!("test keychain cleanup: open failed ({})", error.code()))?;
+    let mut item = ptr::null_mut();
+    let status = unsafe {
+        SecKeychainFindGenericPassword(
+            keychain.as_CFTypeRef(),
+            SERVICE.len() as u32,
+            SERVICE.as_ptr().cast(),
+            account.len() as u32,
+            account.as_ptr().cast(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut item,
+        )
+    };
+    if status == errSecItemNotFound {
+        return Ok(());
+    }
+    if status != 0 || item.is_null() {
+        return Err(format!("test keychain cleanup: lookup failed ({status})"));
+    }
+    let status = unsafe {
+        let status = SecKeychainItemDelete(item);
+        CFRelease(item.cast());
+        status
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(format!("test keychain cleanup: delete failed ({status})"))
+    }
+}
+
+fn poll(duration: Duration, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + duration;
+    while !condition() {
+        assert!(Instant::now() < deadline, "condition timed out");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn empty_list_and_capture_parent_check() {
+    let fixture = Fixture::start("deny");
+    assert_eq!(
+        fixture.request(json!({"type": "List"})),
+        json!({"secrets": []})
+    );
+    let list = Command::new(BINARY)
+        .arg("list")
+        .env("KEYFERRY_HOME", fixture.path())
+        .output()
+        .unwrap();
+    assert!(list.status.success());
+    assert_eq!(
+        String::from_utf8(list.stdout).unwrap().trim(),
+        "Keine Secrets gespeichert."
+    );
+    for request in [
+        json!({"type":"Capture", "request_id":"unused", "value":VALUE}),
+        json!({"type":"CurrentCapture"}),
+    ] {
+        let response = fixture.request(request);
+        assert!(
+            response["error"]
+                .as_str()
+                .unwrap()
+                .contains("gestartete Chrome")
+        );
+    }
+}
+
+#[test]
+fn rejects_foreign_client_before_reading() {
+    let fixture = Fixture::start("deny");
+    let output = Command::new("python3")
+        .arg("-c")
+        .arg(
+            r#"
+import socket, sys
+with socket.socket(socket.AF_UNIX) as client:
+    client.settimeout(2)
+    client.connect(sys.argv[1])
+    try:
+        assert client.recv(1) == b''
+    except ConnectionResetError:
+        pass
+"#,
+        )
+        .arg(fixture.path().join("daemon.sock"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn own_secrets_can_be_added_replaced_and_copied_without_showing_a_value() {
+    const NEW: &str = "sk_test_Zy9Xw8Vu7Ts6Rq5Po4Nm";
+    let fixture = Fixture::start("allow");
+    let add = |name: &str, value: &str| {
+        fixture.request(json!({"type": "Add", "name": name, "value": value, "expires_in_days": 30, "note": "Testkonto"}))
+    };
+    assert_eq!(
+        add(NAME, "\n sk_test_Ab1Cd2Ef3Gh4Ij5Kl6Mn7\n"),
+        json!({"ok": true})
+    );
+    assert!(
+        add(NAME, NEW)["error"]
+            .as_str()
+            .unwrap()
+            .contains("vergeben")
+    );
+    assert!(add("Falsch!", NEW)["error"].is_string());
+    let short = add("kurz", "geheim1");
+    assert!(!short.to_string().contains("geheim1"), "{short}");
+
+    let secret = fixture.request(json!({"type": "List"}))["secrets"][0].clone();
+    assert_eq!(secret["provider"], "stripe-test");
+    assert_eq!(secret["note"], "Testkonto");
+    assert!(secret.get("value").is_none());
+
+    assert_eq!(fixture.run(&["/usr/bin/printenv", "T"], 2)["exit_code"], 0);
+    let approvals = fixture.approvals().len();
+    assert_eq!(
+        fixture.request(json!({"type": "Replace", "name": NAME, "value": NEW})),
+        json!({"ok": true})
+    );
+    let replaced = fixture.request(json!({"type": "List"}))["secrets"][0].clone();
+    assert_eq!(replaced["id"], secret["id"]);
+    assert!(replaced["expires_at"].is_null());
+    // The approval belongs to the secret, not to its value.
+    let script = "[ \"$T\" = sk_test_Zy9Xw8Vu7Ts6Rq5Po4Nm ]";
+    assert_eq!(fixture.run(&["/usr/bin/printenv", "T"], 2)["exit_code"], 0);
+    assert_eq!(fixture.approvals().len(), approvals + 1);
+    assert_eq!(fixture.run(&["/bin/sh", "-c", script], 2)["exit_code"], 0);
+
+    assert_eq!(
+        fixture.request(json!({"type": "Copy", "name": NAME})),
+        json!({"clears_in_secs": 30})
+    );
+    assert!(
+        fixture
+            .approvals()
+            .last()
+            .unwrap()
+            .contains("Zwischenablage")
+    );
+
+    let approvals = fixture.request(json!({"type": "ListApprovals"}));
+    let key = approvals["approvals"][0]["key"].clone();
+    assert_eq!(
+        fixture.request(json!({"type": "ForgetApproval", "key": key})),
+        json!({"ok": true})
+    );
+    let history = fixture.request(json!({"type": "History", "limit": 3}));
+    let events = history["history"].as_array().unwrap();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0]["event"], "approval_removed");
+    assert_eq!(events[1]["event"], "copied");
+    for file in ["audit.jsonl", "vault.bin", "test-approvals.log"] {
+        let bytes = fs::read(fixture.path().join(file)).unwrap();
+        // The script above names the value on purpose; the log must redact it.
+        assert!(
+            !bytes.windows(NEW.len()).any(|part| part == NEW.as_bytes()),
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn denied_copy_replace_and_remove_change_nothing() {
+    let fixture = Fixture::start("deny");
+    fixture.seed();
+    let before = fixture.request(json!({"type": "List"}));
+    for request in [
+        json!({"type": "Copy", "name": NAME}),
+        json!({"type": "Replace", "name": NAME, "value": "another-value"}),
+        json!({"type": "Remove", "name": NAME}),
+    ] {
+        assert_eq!(
+            fixture.request(request),
+            json!({"error": "Freigabe abgelehnt"})
+        );
+    }
+    assert_eq!(fixture.request(json!({"type": "List"})), before);
+}
+
+#[test]
+fn denied_run_is_not_cached() {
+    let fixture = Fixture::start("deny");
+    fixture.seed();
+    assert_eq!(
+        fixture.run(&["/usr/bin/printenv", "T"], 2),
+        json!({"error": "Freigabe abgelehnt"})
+    );
+    assert_eq!(fixture.approvals().len(), 1);
+    assert_eq!(
+        fixture.request(json!({"type": "ListApprovals"})),
+        json!({"approvals": []})
+    );
+}
+
+#[test]
+fn caches_exact_command_and_redacts_values() {
+    let fixture = Fixture::start("allow");
+    fixture.seed();
+    for _ in 0..2 {
+        let result = fixture.run(&["/usr/bin/printenv", "T"], 2);
+        assert_eq!(result["exit_code"], 0, "{result}");
+        assert_eq!(result["stdout"], "[keyferry:test-token]\n");
+    }
+    assert_eq!(fixture.approvals().len(), 1);
+    let result = fixture.run(&["/usr/bin/printenv", "T", "T"], 2);
+    // macOS ignores the second name; what counts is the new prompt.
+    assert_eq!(result["stdout"], "[keyferry:test-token]\n");
+    assert_eq!(fixture.approvals().len(), 2);
+    let result = fixture.run(&["/bin/sh", "-c", "printf %s \"$T\" | base64"], 2);
+    assert_eq!(result["exit_code"], 0, "{result}");
+    assert_eq!(
+        result["stdout"].as_str().unwrap().trim(),
+        "[keyferry:test-token]"
+    );
+    assert_eq!(fixture.approvals().len(), 3);
+
+    let audit = fs::read_to_string(fixture.path().join("audit.jsonl")).unwrap();
+    let events = audit
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["event"] == "run")
+            .count(),
+        4
+    );
+    assert!(!audit.contains("printf"));
+    assert_no_plaintext(fixture.path());
+    assert_eq!(
+        fixture.request(json!({"type": "ClearApprovals"})),
+        json!({"ok": true})
+    );
+    assert_eq!(
+        fixture.request(json!({"type": "ListApprovals"})),
+        json!({"approvals": []})
+    );
+    assert_eq!(
+        fixture.request(json!({"type": "Remove", "name": NAME})),
+        json!({"ok": true})
+    );
+    assert_eq!(
+        fixture.request(json!({"type": "List"})),
+        json!({"secrets": []})
+    );
+}
+
+fn assert_no_plaintext(dir: &Path) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            assert_no_plaintext(&entry.path());
+        } else if kind.is_file() {
+            let bytes = fs::read(entry.path()).unwrap();
+            assert!(
+                !bytes
+                    .windows(VALUE.len())
+                    .any(|window| window == VALUE.as_bytes()),
+                "plaintext in {}",
+                entry.path().display()
+            );
+        }
+    }
+}
+
+fn process_gone(pid: libc::pid_t) -> bool {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    read != size || unsafe { info.assume_init() }.pbi_status == libc::SZOMB
+}
+
+#[test]
+fn kills_grandchildren_on_timeout_and_on_leader_exit() {
+    let fixture = Fixture::start("allow");
+    fixture.seed();
+    for (script, timed_out) in [
+        ("/bin/sleep 20 & echo $!; wait", true),
+        ("/bin/sleep 20 & echo $!", false),
+    ] {
+        let begin = Instant::now();
+        let result = fixture.run(&["/bin/sh", "-c", script], 1);
+        assert_eq!(result["timed_out"], timed_out, "{result}");
+        assert!(begin.elapsed() < Duration::from_secs(4));
+        let grandchild: libc::pid_t = result["stdout"].as_str().unwrap().trim().parse().unwrap();
+        poll(Duration::from_secs(2), || process_gone(grandchild));
+    }
+}

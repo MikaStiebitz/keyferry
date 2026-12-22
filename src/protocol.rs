@@ -1,0 +1,325 @@
+use std::{
+    collections::BTreeMap,
+    io::{self, Read, Write},
+    os::{fd::AsRawFd, unix::net::UnixStream},
+    time::{Duration, Instant},
+};
+
+use anyhow::{Result, anyhow, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use time::OffsetDateTime;
+use zeroize::Zeroizing;
+
+use crate::{
+    github::TokenRequest,
+    process,
+    secret::SecretValue,
+    vault::{Approval, Permissions, SecretMetadata},
+};
+
+pub const MAX_FRAME: usize = 1024 * 1024;
+pub const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Deserialize)]
+pub struct RunRequest {
+    pub argv: Vec<String>,
+    pub cwd: String,
+    pub env: BTreeMap<String, String>,
+    #[serde(default = "default_run_timeout")]
+    pub timeout_secs: u64,
+}
+
+fn default_run_timeout() -> u64 {
+    120
+}
+
+fn default_wait_timeout() -> u64 {
+    50
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type")]
+#[allow(clippy::enum_variant_names)]
+pub enum Request {
+    Status,
+    List,
+    RequestGithubToken {
+        #[serde(flatten)]
+        token: TokenRequest,
+    },
+    WaitRequest {
+        request_id: String,
+        #[serde(default = "default_wait_timeout")]
+        timeout_secs: u64,
+    },
+    CurrentCapture,
+    Capture {
+        request_id: String,
+        value: SecretValue,
+    },
+    CancelRequest {
+        request_id: String,
+    },
+    Run {
+        #[serde(flatten)]
+        run: RunRequest,
+    },
+    Add {
+        name: String,
+        value: SecretValue,
+        expires_in_days: Option<u16>,
+        #[serde(default)]
+        note: String,
+    },
+    Replace {
+        name: String,
+        value: SecretValue,
+        expires_in_days: Option<u16>,
+    },
+    Copy {
+        name: String,
+    },
+    Remove {
+        name: String,
+    },
+    ListApprovals,
+    ForgetApproval {
+        key: String,
+    },
+    ClearApprovals,
+    History {
+        limit: usize,
+    },
+    #[cfg(feature = "testing")]
+    TestSeed {
+        name: String,
+        value: SecretValue,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureStatus {
+    Pending,
+    Stored,
+    Expired,
+    Cancelled,
+}
+
+impl CaptureStatus {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Pending => "Token-Anfrage ist offen",
+            Self::Stored => "Token gespeichert",
+            Self::Expired => "Token-Anfrage abgelaufen",
+            Self::Cancelled => "Token-Anfrage abgebrochen",
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct CaptureInfo<'a> {
+    pub request_id: &'a str,
+    pub name: &'a str,
+    pub permissions: &'a Permissions,
+    pub expires_in_days: u16,
+}
+
+#[derive(Serialize)]
+pub struct RunOutput {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub truncated: bool,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Response<'a> {
+    Error {
+        error: &'a str,
+    },
+    Ok {
+        ok: bool,
+    },
+    Status {
+        status: &'static str,
+        version: &'static str,
+    },
+    List {
+        secrets: Vec<&'a SecretMetadata>,
+    },
+    Approvals {
+        approvals: &'a [Approval],
+    },
+    Copied {
+        clears_in_secs: u64,
+    },
+    History {
+        history: Vec<Value>,
+    },
+    Pending {
+        request_id: &'a str,
+        status: CaptureStatus,
+        #[serde(with = "time::serde::rfc3339")]
+        expires_at: OffsetDateTime,
+    },
+    CaptureStatus {
+        status: CaptureStatus,
+        message: &'static str,
+    },
+    CurrentCapture(Option<CaptureInfo<'a>>),
+}
+
+pub fn read_request(stream: &mut UnixStream) -> Result<Request> {
+    let frame = read_frame(stream, FRAME_TIMEOUT)?;
+    serde_json::from_slice(&frame).map_err(|_| anyhow!("Ungültige Anfrage"))
+}
+
+/// Socket timeouts are no option here: macOS refuses to set them once the
+/// other side has closed, even if its reply is still waiting to be read.
+fn wait(stream: &UnixStream, event: libc::c_short, deadline: Instant) -> io::Result<()> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    let millis = left.as_millis().clamp(1, i32::MAX as u128) as i32;
+    process::poll(stream.as_raw_fd(), event, millis)
+}
+
+pub fn read_frame(stream: &mut UnixStream, timeout: Duration) -> Result<Zeroizing<Vec<u8>>> {
+    let deadline = Instant::now() + timeout;
+    stream.set_nonblocking(true)?;
+    let mut read = |mut buffer: &mut [u8]| -> io::Result<()> {
+        while !buffer.is_empty() {
+            match stream.read(buffer) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(size) => buffer = &mut buffer[size..],
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    wait(stream, libc::POLLIN, deadline)?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    };
+    let mut header = [0; 4];
+    read(&mut header)?;
+    let length = u32::from_be_bytes(header) as usize;
+    ensure!(length <= MAX_FRAME, "Nachricht überschreitet 1 MiB");
+    let mut payload = Zeroizing::new(vec![0; length]);
+    read(&mut payload)?;
+    Ok(payload)
+}
+
+pub fn write_frame(stream: &mut UnixStream, payload: &[u8]) -> Result<()> {
+    ensure!(payload.len() <= MAX_FRAME, "Nachricht überschreitet 1 MiB");
+    let deadline = Instant::now() + FRAME_TIMEOUT;
+    stream.set_nonblocking(true)?;
+    for mut bytes in [&(payload.len() as u32).to_be_bytes()[..], payload] {
+        while !bytes.is_empty() {
+            match stream.write(bytes) {
+                Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero).into()),
+                Ok(size) => bytes = &bytes[size..],
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    wait(stream, libc::POLLOUT, deadline)?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn encode_response(response: &Response<'_>) -> Vec<u8> {
+    match serde_json::to_vec(response) {
+        Ok(bytes) if bytes.len() <= MAX_FRAME => bytes,
+        _ => r#"{"error":"Antwort konnte nicht übertragen werden"}"#
+            .as_bytes()
+            .to_vec(),
+    }
+}
+
+pub fn encode_run_output(mut output: RunOutput) -> Vec<u8> {
+    let fits = |output: &RunOutput| {
+        serde_json::to_vec(output)
+            .ok()
+            .filter(|bytes| bytes.len() <= MAX_FRAME)
+    };
+    if let Some(bytes) = fits(&output) {
+        return bytes;
+    }
+    // A JSON control-character escape can take six bytes for a single output byte.
+    let budget = (MAX_FRAME - 1024) / 2;
+    for stream in [&mut output.stdout, &mut output.stderr] {
+        let mut remaining = budget;
+        for (index, character) in stream.char_indices() {
+            let encoded = match character {
+                '"' | '\\' | '\u{8}' | '\t' | '\n' | '\u{c}' | '\r' => 2,
+                '\u{0}'..='\u{1f}' => 6,
+                character => character.len_utf8(),
+            };
+            if remaining < encoded {
+                stream.truncate(index);
+                break;
+            }
+            remaining -= encoded;
+        }
+    }
+    output.truncated = true;
+    fits(&output).unwrap_or_else(|| {
+        encode_response(&Response::Error {
+            error: "Befehlsausgabe konnte nicht übertragen werden",
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_debug_has_no_value() {
+        let request: Request =
+            serde_json::from_str(r#"{"type":"Capture","request_id":"id","value":"erase-me"}"#)
+                .unwrap();
+        let debug = format!("{request:?}");
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains("erase-me"));
+    }
+    #[test]
+    fn reply_is_readable_after_the_sender_closed() {
+        let (mut server, mut client) = UnixStream::pair().unwrap();
+        write_frame(&mut server, b"reply").unwrap();
+        drop(server);
+        assert_eq!(*read_frame(&mut client, FRAME_TIMEOUT).unwrap(), b"reply");
+        assert!(read_frame(&mut client, FRAME_TIMEOUT).is_err());
+    }
+
+    #[test]
+    fn silent_peer_times_out() {
+        let (_silent, mut client) = UnixStream::pair().unwrap();
+        let begin = Instant::now();
+        assert!(read_frame(&mut client, Duration::from_millis(50)).is_err());
+        assert!(begin.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn run_output_fits_even_with_json_escapes() {
+        let frame = encode_run_output(RunOutput {
+            stdout: "\0".repeat(100 * 1024),
+            stderr: "\0".repeat(100 * 1024),
+            exit_code: Some(0),
+            timed_out: false,
+            truncated: false,
+        });
+        let value: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+        assert_eq!(value["exit_code"], 0);
+        assert_eq!(value["truncated"], true);
+        assert!(frame.len() <= MAX_FRAME);
+    }
+}
