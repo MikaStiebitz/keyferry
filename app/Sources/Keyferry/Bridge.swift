@@ -65,18 +65,30 @@ actor Bridge {
         let output = stdout.fileHandleForReading
         Task.detached { [weak self] in
             do {
-                for try await line in output.bytes.lines { await self?.receive(line) }
+                // `lines` would also split at Unicode line separators inside a reply.
+                var line = Data()
+                for try await byte in output.bytes {
+                    if byte == 0x0A {
+                        await self?.receive(line)
+                        line.removeAll(keepingCapacity: true)
+                    } else {
+                        line.append(byte)
+                    }
+                }
             } catch {}
             await self?.disconnected(process)
         }
         return stdin.fileHandleForWriting
     }
 
-    private func receive(_ line: String) {
-        let data = Data(line.utf8)
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+    private func receive(_ line: Data) {
+        guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
             let id = object["id"] as? Int
-        else { return }
+        else {
+            // Nobody may wait forever for an answer that cannot be assigned.
+            failAll("Unverständliche Antwort.")
+            return
+        }
         if let message = object["error"] as? String {
             finish(id, .failure(BridgeError(message: message)))
         } else if let reply = object["reply"],
@@ -96,8 +108,10 @@ actor Bridge {
         guard process === ended else { return }
         process = nil
         input = nil
-        for id in waiting.keys {
-            finish(id, .failure(BridgeError(message: "Keyferry antwortet nicht.")))
-        }
+        failAll("Keyferry antwortet nicht.")
+    }
+
+    private func failAll(_ message: String) {
+        for id in Array(waiting.keys) { finish(id, .failure(BridgeError(message: message))) }
     }
 }

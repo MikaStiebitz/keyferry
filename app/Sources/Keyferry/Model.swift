@@ -36,7 +36,7 @@ struct Activity: Decodable, Identifiable, Hashable {
 }
 
 enum Request: Encodable, Sendable {
-    case list, listApprovals
+    case status, list, listApprovals
     case history(limit: Int)
     case detect(value: String)
     case add(name: String, value: String, expiresInDays: Int?, note: String)
@@ -53,6 +53,7 @@ enum Request: Encodable, Sendable {
     func encode(to encoder: Encoder) throws {
         var box = encoder.container(keyedBy: Key.self)
         switch self {
+        case .status: try box.encode("Status", forKey: .type)
         case .list: try box.encode("List", forKey: .type)
         case .listApprovals: try box.encode("ListApprovals", forKey: .type)
         case .history(let limit):
@@ -93,7 +94,7 @@ struct Copied: Equatable {
 
 @MainActor @Observable
 final class VaultModel {
-    enum Phase: Equatable { case loading, ready, offline }
+    enum Phase: Equatable { case loading, ready, offline, broken(String) }
     enum Pane: Hashable { case secret(String), new }
 
     private(set) var phase = Phase.loading
@@ -107,6 +108,7 @@ final class VaultModel {
     var search = ""
 
     private let bridge = Bridge()
+    private var missed = 0
 
     init() {
         // Keeps the menu bar list current while the window is closed.
@@ -156,10 +158,15 @@ final class VaultModel {
             if approvals != newApprovals.approvals { approvals = newApprovals.approvals }
             if history.map(\.time) != newHistory.history.map(\.time) { history = newHistory.history }
             phase = .ready
+            missed = 0
             if case .secret(let id) = pane, !secrets.contains(where: { $0.id == id }) { pane = nil }
             if pane == nil { pane = visible.first.map { .secret($0.id) } }
         } catch {
-            phase = .offline
+            // One hiccup must not throw away what the user is typing.
+            missed += 1
+            if phase == .ready && missed < 2 { return }
+            let running = (try? await bridge.send(Request.status)) != nil
+            phase = running ? .broken(error.localizedDescription) : .offline
         }
     }
 
@@ -205,7 +212,7 @@ final class VaultModel {
         phase = .loading
         let launch = Process()
         launch.executableURL = URL(filePath: "/bin/launchctl")
-        launch.arguments = ["kickstart", "gui/\(getuid())/dev.keyferry.daemon"]
+        launch.arguments = ["kickstart", "-k", "gui/\(getuid())/dev.keyferry.daemon"]
         try? launch.run()
         try? await Task.sleep(for: .seconds(1))
         await refresh()

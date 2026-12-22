@@ -10,6 +10,7 @@ struct VaultView: View {
             switch model.phase {
             case .loading: Color.clear
             case .offline: OfflineView()
+            case .broken(let reason): OfflineView(reason: reason)
             case .ready: split
             }
         }
@@ -141,15 +142,18 @@ private struct EmptyVault: View {
 
 private struct OfflineView: View {
     @Environment(VaultModel.self) private var model
+    /// Set when Keyferry runs but cannot open the vault.
+    var reason: String?
     private let installed = FileManager.default.isExecutableFile(atPath: Bridge.binary.path)
 
     var body: some View {
         VStack(spacing: 14) {
             if installed {
-                Text("Keyferry läuft nicht").font(.title2.weight(.semibold))
-                Text("Der Tresor öffnet sich, sobald der Hintergrunddienst läuft.")
+                Text(reason == nil ? "Keyferry läuft nicht" : "Der Tresor lässt sich nicht öffnen")
+                    .font(.title2.weight(.semibold))
+                Text(reason ?? "Der Tresor öffnet sich, sobald der Hintergrunddienst läuft.")
                     .foregroundStyle(.secondary)
-                Button("Starten") { Task { await model.startDaemon() } }
+                Button(reason == nil ? "Starten" : "Neu starten") { Task { await model.startDaemon() } }
                     .buttonStyle(.borderedProminent).tint(.accentFill).controlSize(.large)
                 Text("Hilft das nicht, führe im Terminal `keyferry doctor` aus.")
                     .font(.callout).foregroundStyle(.secondary)
