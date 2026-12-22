@@ -33,6 +33,7 @@ const MESSAGE_LIMIT: usize = 1024 * 1024;
 #[derive(Default)]
 pub struct Chrome {
     session: Option<Session>,
+    looked: Option<Instant>,
 }
 
 impl Chrome {
@@ -61,6 +62,27 @@ impl Chrome {
             self.session.take();
         }
         Ok(None)
+    }
+
+    /// Chrome keeps running on macOS after its last window is closed.
+    /// Asks at most once a second and says no when in doubt.
+    pub fn without_window(&mut self) -> bool {
+        if self
+            .looked
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+        {
+            return false;
+        }
+        self.looked = Some(Instant::now());
+        self.session.as_mut().is_some_and(|session| {
+            session
+                .call(
+                    "Target.getTargets",
+                    json!({"filter":[{"type":"page"}]}),
+                    Duration::from_secs(1),
+                )
+                .is_ok_and(|reply| reply["targetInfos"].as_array().is_some_and(Vec::is_empty))
+        })
     }
 
     pub fn close(&mut self) {

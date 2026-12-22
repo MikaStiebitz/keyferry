@@ -52,8 +52,7 @@ impl TokenRequest {
             "GitHub-Laufzeit muss zwischen 1 und 366 Tagen liegen"
         );
         ensure!(
-            self.description.chars().count() <= 200
-                && !self.description.chars().any(char::is_control),
+            valid_note(&self.description),
             "Ungültige GitHub-Beschreibung"
         );
         ensure!(
@@ -77,6 +76,15 @@ impl TokenRequest {
         }
         Ok(url)
     }
+}
+
+/// Notes and descriptions: one visible line, nothing that reorders text.
+pub fn valid_note(text: &str) -> bool {
+    text.chars().count() <= 200
+        && !text.chars().any(|char| {
+            char.is_control()
+                || matches!(char, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
 }
 
 pub fn valid_name(name: &str) -> bool {

@@ -1,4 +1,4 @@
-use std::{io::Read, sync::Arc};
+use std::{collections::HashSet, io::Read, sync::Arc};
 
 use aho_corasick::{AhoCorasick, MatchKind};
 use anyhow::{Result, anyhow};
@@ -6,7 +6,8 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
 };
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_encode};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, percent_encode};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::{detect, vault::Secret};
@@ -15,15 +16,109 @@ const INPUT_LIMIT: usize = 2 * 1024 * 1024;
 const OUTPUT_LIMIT: usize = 100 * 1024;
 /// Longest unknown secret that must not survive in part when output is cut off.
 const GENERIC_GUARD: usize = 1024;
+/// Shortest beginning of a secret at the end of the output that gets masked.
+const PARTIAL_MIN: usize = 8;
+/// Shortest password inside a connection address that gets its own pattern.
+const PASSWORD_MIN: usize = 6;
+
 /// Every byte but the ones that never need escaping in a URL.
-const URL_ESCAPED: &AsciiSet = &NON_ALPHANUMERIC
+const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'_')
     .remove(b'.')
     .remove(b'~');
+/// Python's `urllib.parse.quote`.
+const PATH: &AsciiSet = &UNRESERVED.remove(b'/');
+/// JavaScript's `encodeURIComponent`.
+const COMPONENT: &AsciiSet = &UNRESERVED
+    .remove(b'!')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
+/// HTML forms and `URLSearchParams`.
+const FORM: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'*');
+
+type Pattern = Zeroizing<Vec<u8>>;
+
+fn url_forms(value: &[u8]) -> Vec<Pattern> {
+    let mut forms = Vec::new();
+    for set in [UNRESERVED, PATH, COMPONENT, FORM] {
+        let upper = Zeroizing::new(percent_encode(value, set).to_string());
+        let mut lower = Zeroizing::new(upper.as_bytes().to_vec());
+        let mut index = 0;
+        while index < lower.len() {
+            if lower[index] == b'%' {
+                lower[index + 1..index + 3].make_ascii_lowercase();
+                index += 2;
+            }
+            index += 1;
+        }
+        for form in [Zeroizing::new(upper.as_bytes().to_vec()), lower] {
+            if form.windows(3).any(|part| part == b"%20") {
+                let text = Zeroizing::new(String::from_utf8_lossy(&form).replace("%20", "+"));
+                forms.push(Zeroizing::new(text.as_bytes().to_vec()));
+            }
+            forms.push(form);
+        }
+    }
+    forms
+}
+
+/// Encoders differ in three habits: escape everything beyond ASCII, escape
+/// the characters HTML cares about, escape the slash.
+fn json_forms(text: &str) -> Result<Vec<Pattern>> {
+    let plain = Zeroizing::new(serde_json::to_string(text)?);
+    let plain = &plain[1..plain.len() - 1];
+    Ok((0..8)
+        .map(|habits| {
+            let mut form = Zeroizing::new(String::with_capacity(plain.len() * 6));
+            for char in plain.chars() {
+                if (habits & 1 != 0 && !char.is_ascii())
+                    || (habits & 2 != 0 && matches!(char, '<' | '>' | '&'))
+                {
+                    for unit in char.encode_utf16(&mut [0; 2]) {
+                        form.push_str(&format!("\\u{unit:04x}"));
+                    }
+                } else {
+                    if habits & 4 != 0 && char == '/' {
+                        form.push('\\');
+                    }
+                    form.push(char);
+                }
+            }
+            Zeroizing::new(form.as_bytes().to_vec())
+        })
+        .collect())
+}
+
+/// The password in `scheme://user:password@host`, as written and decoded.
+/// Programs that parse the address print it on its own.
+fn address_password(value: &[u8]) -> Vec<Pattern> {
+    let password = std::str::from_utf8(value).ok().and_then(|text| {
+        let rest = text.split_once("://")?.1;
+        let authority = rest.split(['/', '?', '#']).next()?;
+        Some(authority.rsplit_once('@')?.0.split_once(':')?.1)
+    });
+    password
+        .into_iter()
+        .flat_map(|password| {
+            [
+                Zeroizing::new(password.as_bytes().to_vec()),
+                Zeroizing::new(percent_decode_str(password).collect()),
+            ]
+        })
+        .filter(|password| password.len() >= PASSWORD_MIN)
+        .collect()
+}
 
 pub struct Redactor {
     known: Option<AhoCorasick>,
+    patterns: Vec<Pattern>,
     names: Vec<String>,
     guard: usize,
 }
@@ -39,14 +134,21 @@ impl Redactor {
     }
 
     fn from_values<'a>(values: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Result<Self> {
+        let mut parts: Vec<(&str, Pattern)> = Vec::new();
+        for (name, value) in values {
+            parts.push((name, Zeroizing::new(value.to_vec())));
+            parts.extend(address_password(value).into_iter().map(|part| (name, part)));
+        }
+        let mut seen = HashSet::new();
         let mut patterns = Vec::new();
         let mut names = Vec::new();
-        for (name, value) in values {
+        for (name, value) in &parts {
+            let value = value.as_slice();
             if value.is_empty() {
                 continue;
             }
             let mut add = |bytes: &[u8]| {
-                if !bytes.is_empty() {
+                if !bytes.is_empty() && seen.insert(Sha256::digest(bytes)) {
                     patterns.push(Zeroizing::new(bytes.to_vec()));
                     names.push(format!("[keyferry:{name}]"));
                 }
@@ -59,10 +161,9 @@ impl Redactor {
                     add(line);
                 }
             }
-            add(Zeroizing::new(percent_encode(value, URL_ESCAPED).to_string()).as_bytes());
+            url_forms(value).iter().for_each(|form| add(form));
             if let Ok(text) = std::str::from_utf8(value) {
-                let json = Zeroizing::new(serde_json::to_string(text)?);
-                add(&json.as_bytes()[1..json.len() - 1]);
+                json_forms(text)?.iter().for_each(|form| add(form));
             }
             for (padded, unpadded) in [(STANDARD, STANDARD_NO_PAD), (URL_SAFE, URL_SAFE_NO_PAD)] {
                 add(Zeroizing::new(padded.encode(value)).as_bytes());
@@ -113,9 +214,26 @@ impl Redactor {
         };
         Ok(Self {
             known,
+            patterns,
             names,
             guard,
         })
+    }
+
+    /// Where the output ends in the middle of a known secret, because the
+    /// program was stopped while it was writing.
+    fn partial(&self, input: &[u8]) -> Option<(usize, &str)> {
+        self.patterns
+            .iter()
+            .zip(&self.names)
+            .filter_map(|(pattern, name)| {
+                let longest = input.len().min(pattern.len().saturating_sub(1));
+                (PARTIAL_MIN..=longest)
+                    .rev()
+                    .find(|&length| input.ends_with(&pattern[..length]))
+                    .map(|length| (input.len() - length, name.as_str()))
+            })
+            .min_by_key(|(start, _)| *start)
     }
 
     fn redact(&self, input: &[u8], end: usize, limit: usize) -> Vec<u8> {
@@ -150,12 +268,14 @@ impl Redactor {
     }
 
     pub fn finish(&self, captured: Captured) -> (String, bool) {
-        let end = if captured.cut {
-            captured.bytes.len().saturating_sub(self.guard)
+        let (end, rest) = if captured.cut {
+            (captured.bytes.len().saturating_sub(self.guard), "")
         } else {
-            captured.bytes.len()
+            self.partial(&captured.bytes)
+                .unwrap_or((captured.bytes.len(), ""))
         };
-        let redacted = self.redact(&captured.bytes, end, OUTPUT_LIMIT);
+        let mut redacted = self.redact(&captured.bytes, end, OUTPUT_LIMIT);
+        redacted.extend_from_slice(rest.as_bytes());
         let mut output = String::from_utf8_lossy(&redacted).into_owned();
         let truncated = captured.cut || output.len() > OUTPUT_LIMIT;
         output.truncate(output.floor_char_boundary(OUTPUT_LIMIT.min(output.len())));
@@ -297,6 +417,60 @@ mod tests {
             format!("\"{MASK}\"")
         );
         assert_eq!(redactor.text("pa%20ss%22w%2F%C3%B6%3Frd"), MASK);
+    }
+
+    #[test]
+    fn habits_of_other_encoders() {
+        for (value, printed) in [
+            ("pa!ss/wd-2024", "pa!ss%2Fwd-2024"),
+            ("pa!ss/wd-2024", "pa!ss%2fwd-2024"),
+            ("ab/cd+ef-2024", "ab/cd%2Bef-2024"),
+            ("ab cd~ef/2024", "ab+cd%7Eef%2F2024"),
+            ("pässwort-2024", r"p\u00e4sswort-2024"),
+            ("pa&sswort-2024", r"pa\u0026sswort-2024"),
+            ("ab/cd-ef-2024", r"ab\/cd-ef-2024"),
+            ("ä/😀-ef-2024", r"\u00e4\/\ud83d\ude00-ef-2024"),
+        ] {
+            let redactor = Redactor::from_values([("test", value.as_bytes())]).unwrap();
+            assert_eq!(redactor.text(printed), MASK, "{printed}");
+        }
+    }
+
+    #[test]
+    fn password_inside_an_address() {
+        let redactor = Redactor::from_values([(
+            "test",
+            b"postgres://app:S3cr%40tPw9@db.example.com/main".as_slice(),
+        )])
+        .unwrap();
+        assert_eq!(
+            redactor.text("password: 'S3cr@tPw9', raw: 'S3cr%40tPw9', host: db.example.com"),
+            format!("password: '{MASK}', raw: '{MASK}', host: db.example.com")
+        );
+        for harmless in ["https://example.com/a:b@c", "app:pw", "x://user@host"] {
+            assert!(address_password(harmless.as_bytes()).is_empty());
+        }
+    }
+
+    #[test]
+    fn output_that_stops_inside_a_secret() {
+        let redactor = Redactor::from_values([("test", VALUE)]).unwrap();
+        let finish = |text: &[u8]| {
+            redactor
+                .finish(Captured {
+                    bytes: Zeroizing::new(text.to_vec()),
+                    cut: false,
+                })
+                .0
+        };
+        for length in PARTIAL_MIN..=VALUE.len() {
+            let text = [b"value ", &VALUE[..length]].concat();
+            assert_eq!(finish(&text), format!("value {MASK}"));
+        }
+        assert_eq!(finish(b"value AA?"), "value AA?");
+        // The whole secret ends with its own beginning.
+        let twice = Redactor::from_values([("test", b"abcdefgh-abcdefgh".as_slice())]).unwrap();
+        assert!(!twice.text("abcdefgh-abcdefgh").contains("abc"));
     }
 
     #[test]

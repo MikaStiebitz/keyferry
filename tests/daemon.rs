@@ -201,6 +201,45 @@ fn poll(duration: Duration, mut condition: impl FnMut() -> bool) {
 }
 
 #[test]
+fn an_open_prompt_blocks_only_new_commands() {
+    let fixture = Fixture::start("slow");
+    fixture.seed();
+    assert_eq!(fixture.run(&["/usr/bin/true"], 5)["exit_code"], 0);
+    thread::scope(|scope| {
+        let second = scope.spawn(|| fixture.run(&["/bin/echo", "second"], 5));
+        poll(Duration::from_secs(5), || fixture.approvals().len() == 2);
+
+        // This one queues behind the prompt, then its caller goes away.
+        let marker = fixture.path().join("abandoned");
+        let mut gone = Command::new(BINARY)
+            .arg("raw-request")
+            .env("KEYFERRY_HOME", fixture.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let request = json!({"type": "Run", "argv": ["/usr/bin/touch", marker], "cwd": fixture.path(), "env": {"T": NAME}, "timeout_secs": 5});
+        gone.stdin
+            .take()
+            .unwrap()
+            .write_all(&serde_json::to_vec(&request).unwrap())
+            .unwrap();
+        thread::sleep(Duration::from_millis(300));
+        gone.kill().unwrap();
+        gone.wait().unwrap();
+
+        let started = Instant::now();
+        assert_eq!(fixture.run(&["/usr/bin/true"], 5)["exit_code"], 0);
+        assert!(started.elapsed() < Duration::from_millis(700));
+        assert!(!second.is_finished());
+        assert_eq!(second.join().unwrap()["exit_code"], 0);
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(fixture.approvals().len(), 2);
+        assert!(!marker.exists());
+    });
+}
+
+#[test]
 fn empty_list_and_capture_parent_check() {
     let fixture = Fixture::start("deny");
     assert_eq!(

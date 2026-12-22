@@ -21,7 +21,7 @@ Keyferry keeps the user's secrets in a local vault. You work with names such as 
 ## Commands
 
 - There is no shell. For pipes or variables use `["/bin/sh", "-c", "..."]` and refer to the secret as `"$NAME"`.
-- The user confirms every new combination of command, folder and secret with Touch ID. Later runs of exactly the same command pass without a prompt, so keep command lines stable: put changing data in files, not in arguments.
+- The user confirms every new combination of command, folder and secret with Touch ID. Later runs of exactly the same command pass without a prompt, so keep command lines stable: put changing input data in files, not in arguments. If you edit a script that an approved command runs, tell the user what changed before you run it again: the approval covers the command line, not the script's content.
 - Say in one sentence what a command does before you start it. The user sees the full command in the prompt.
 - For a dev server or test run that reads its configuration from the environment, start the program itself through `run_with_secrets`. Commands end after at most 600 seconds.
 

@@ -21,6 +21,7 @@ pub enum Event {
     Copied,
     Cancelled,
     Expired,
+    Started,
     Run,
     ApprovalGranted,
     ApprovalDenied,
@@ -110,6 +111,24 @@ impl Audit {
             .filter_map(|line| serde_json::from_slice(line).ok())
             .take(limit)
             .collect())
+    }
+
+    /// For what has already happened: a full disk must not turn a success
+    /// into an error, or the caller would do it again.
+    pub fn log(&self, event: Event, context: Context<'_>) {
+        if let Err(error) = self.record(event, context) {
+            eprintln!("keyferry: {error}");
+        }
+    }
+
+    pub fn log_named(&self, event: Event, name: &str) {
+        self.log(
+            event,
+            Context {
+                names: &[name],
+                ..Context::default()
+            },
+        );
     }
 
     pub fn named(&self, event: Event, name: &str) -> Result<()> {

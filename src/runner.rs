@@ -168,7 +168,7 @@ impl Prepared {
             "die Secrets"
         };
         format!(
-            "{subject} {bindings} für diesen Befehl freigeben: {}  –  Programm: {program}  –  Ordner: {}",
+            "{subject} {bindings} für diesen Befehl dauerhaft freigeben: {}  –  Programm: {program}  –  Ordner: {}",
             approval.argv.join(" "),
             quote(&approval.cwd)
         )

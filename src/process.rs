@@ -155,7 +155,8 @@ impl Spawn<'_> {
         if let Some(cwd) = self.cwd {
             let cwd = CString::new(cwd.as_os_str().as_bytes())?;
             check(unsafe {
-                libc::posix_spawn_file_actions_addchdir(&mut actions.0, cwd.as_ptr())
+                // The variant without `_np` needs macOS 26.
+                libc::posix_spawn_file_actions_addchdir_np(&mut actions.0, cwd.as_ptr())
             })?;
         }
         for fd in 0..=2 {
@@ -289,4 +290,10 @@ impl Drop for Child {
 
 pub fn c_string(input: &str) -> Result<CString> {
     CString::new(input).map_err(|_| anyhow::anyhow!("Befehl enthält ein NUL-Zeichen"))
+}
+/// Whether the other side of a socket has closed it.
+pub fn hung_up(fd: libc::c_int) -> bool {
+    let mut byte = 0_u8;
+    let flags = libc::MSG_PEEK | libc::MSG_DONTWAIT;
+    unsafe { libc::recv(fd, ptr::from_mut(&mut byte).cast(), 1, flags) == 0 }
 }

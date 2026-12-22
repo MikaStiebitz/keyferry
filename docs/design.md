@@ -47,6 +47,8 @@ Dazu:
 
 ## Token anfordern
 
+Schließt der Mensch das Fenster, gilt die Anfrage als abgebrochen.
+
 1. MCP-Tool `request_github_token` mit Name, Rechten, Ablauf (1 bis 366 Tage, Standard 30), optional Beschreibung und Besitzer.
 2. Der Daemon legt eine Anfrage mit zufälliger ID an (15 Minuten gültig, nur eine gleichzeitig) und startet Chrome mit eigenem Profil und `--remote-debugging-pipe`. Über diese private Pipe lädt er die Extension und öffnet `https://github.com/settings/personal-access-tokens/new?...`.
 3. Der Mensch meldet sich an, wählt Repos und klickt auf „Generate token“.
@@ -57,9 +59,9 @@ Dazu:
 ## Befehl ausführen
 
 1. MCP-Tool `run_with_secrets`: `argv` als Liste, Arbeitsordner, Zuordnung Umgebungsvariable zu Secret-Name, Timeout.
-2. Freigabe-Schlüssel: Hash über Secret-IDs, Variablennamen, aufgelösten Programmpfad, SHA-256 des Programms, `argv` und Arbeitsordner. Unbekannt: Touch ID mit vollständig angezeigtem Befehl. Bestätigt: dauerhaft gemerkt, bis das Secret entfernt oder die Freigaben gelöscht werden.
+2. Freigabe-Schlüssel: Hash über Secret-IDs, Variablennamen, aufgelösten Programmpfad, SHA-256 des Programms, `argv` und Arbeitsordner. Unbekannt: Touch ID mit vollständig angezeigtem Befehl. Bestätigt: dauerhaft gemerkt, bis das Secret entfernt oder die Freigabe entzogen wird. Eine offene Abfrage hält nur neue Befehle auf. Ist der Aufrufer weg, wird weder gefragt noch gestartet.
 3. Der Daemon startet den Prozess selbst, ohne Shell, mit minimaler Umgebung und eigener Prozessgruppe.
-4. Die Ausgabe wird vollständig geschwärzt, bevor sie gekürzt wird: alle gespeicherten Werte roh, als Base64 (alle drei Ausrichtungen, auch URL-sicher), Hex und Prozent-kodiert, dazu PEM-Blöcke zeilenweise und JSON-maskierte Werte.
+4. Die Ausgabe wird vollständig geschwärzt, bevor sie gekürzt wird: alle gespeicherten Werte roh, als Base64 (alle drei Ausrichtungen, auch URL-sicher), Hex, URL-kodiert und JSON-maskiert (jeweils in den Schreibweisen gängiger Bibliotheken). PEM-Blöcke werden zeilenweise erkannt, Passwörter in Verbindungsadressen auch einzeln. Endet die Ausgabe mitten in einem Secret, wird der Anfang verdeckt.
 5. Unbekannte Secrets werden trotzdem erkannt (`detect.rs`): rund 30 Anbietermuster, private Schlüssel und zufällige Werte, die einem sprechenden Namen wie `API_KEY` zugewiesen sind.
 
 ## Eigene Secrets

@@ -3,10 +3,11 @@
 use std::{
     ffi::OsStr,
     fs::{self, DirBuilder, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -149,17 +150,26 @@ fn login_path() -> Option<String> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while child.try_wait().ok()?.is_none() {
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
+    // Programs started by the shell's profile may keep the pipe open, so read
+    // only up to the second mark and never wait for the end.
+    let mut stdout = child.stdout.take()?;
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let mut output = Vec::new();
+        let mut chunk = [0; 4096];
+        while let Ok(count @ 1..) = stdout.read(&mut chunk) {
+            output.extend_from_slice(&chunk[..count]);
+            let text = String::from_utf8_lossy(&output);
+            if let [_, path, _, ..] = text.split(MARK).collect::<Vec<_>>()[..] {
+                let _ = send.send(path.to_owned());
+                return;
+            }
         }
-        thread::sleep(Duration::from_millis(20));
-    }
-    let output = String::from_utf8(child.wait_with_output().ok()?.stdout).ok()?;
-    let path = output.split(MARK).nth(1)?;
+    });
+    let path = receive.recv_timeout(Duration::from_secs(5)).ok();
+    let _ = child.kill();
+    let _ = child.wait();
+    let path = path?;
     let mut seen = Vec::new();
     for entry in path.split(':').filter(|entry| entry.starts_with('/')) {
         if !seen.contains(&entry) {
@@ -316,12 +326,7 @@ pub fn setup(arguments: &[&str]) -> Result<()> {
     if app.is_dir() {
         replace_folder(&app, &home.app)?;
     }
-    if home.link.parent().is_some_and(Path::is_dir)
-        && home
-            .link
-            .symlink_metadata()
-            .map_or(true, |found| found.is_symlink())
-    {
+    if home.link.parent().is_some_and(Path::is_dir) && replaceable(&home.link, &binary) {
         remove(&home.link)?;
         symlink(&binary, &home.link)?;
     }
@@ -357,6 +362,14 @@ pub fn setup(arguments: &[&str]) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Free, already ours, or a link that leads nowhere.
+fn replaceable(link: &Path, binary: &Path) -> bool {
+    match link.read_link() {
+        Ok(target) => target == binary || !link.exists(),
+        Err(_) => link.symlink_metadata().is_err(),
+    }
 }
 
 fn register(client: &str, binary: &Path) -> Result<()> {
@@ -416,7 +429,7 @@ pub fn uninstall(arguments: &[&str]) -> Result<()> {
         keychain::delete(&paths.vault)?;
     }
     for (client, skill) in [("claude", &home.claude_skill), ("codex", &home.codex_skill)] {
-        if skill.is_dir() {
+        if skill.join("SKILL.md").is_file() {
             let scope: &[&str] = if client == "claude" {
                 &["--scope", "user"]
             } else {
@@ -428,7 +441,9 @@ pub fn uninstall(arguments: &[&str]) -> Result<()> {
                     .args(scope)
                     .arg("keyferry"),
             );
-            remove(skill)?;
+            remove(&skill.join("SKILL.md"))?;
+            // Stays if the user keeps something of their own in it.
+            let _ = fs::remove_dir(skill);
         }
     }
     if home

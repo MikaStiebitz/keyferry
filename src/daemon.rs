@@ -27,7 +27,7 @@ use crate::{
     chrome::Chrome,
     clipboard::{self, Clipboard},
     detect,
-    github::{TokenRequest, valid_name, valid_value},
+    github::{TokenRequest, valid_name, valid_note, valid_value},
     keychain::{load_or_create, random_id},
     paths::Paths,
     peer::{PeerAuthenticator, parent_pid},
@@ -172,7 +172,7 @@ impl Daemon {
         Ok(())
     }
 
-    fn finish_capture(&self, state: &mut CaptureState, status: CaptureStatus) -> Result<()> {
+    fn finish_capture(&self, state: &mut CaptureState, status: CaptureStatus) {
         if let Some(open) = state.open.take() {
             state.completed.insert(open.id, status);
             self.changed.notify_all();
@@ -183,10 +183,9 @@ impl Daemon {
                 _ => None,
             };
             if let Some(event) = event {
-                self.audit.named(event, &open.token.name)?;
+                self.audit.log_named(event, &open.token.name);
             }
         }
-        Ok(())
     }
 
     fn refresh(&self, state: &mut CaptureState) -> Result<()> {
@@ -196,15 +195,19 @@ impl Daemon {
         }
         if let Some(open) = &state.open {
             if Instant::now() >= open.expires {
-                let finished = self.finish_capture(state, CaptureStatus::Expired);
+                self.finish_capture(state, CaptureStatus::Expired);
                 state.chrome.close();
-                finished?;
             } else {
                 match state.chrome.live_pid() {
-                    Ok(Some(_)) => (),
-                    Ok(None) => self.finish_capture(state, CaptureStatus::Cancelled)?,
+                    Ok(Some(_)) => {
+                        if state.chrome.without_window() {
+                            self.finish_capture(state, CaptureStatus::Cancelled);
+                            state.chrome.close();
+                        }
+                    }
+                    Ok(None) => self.finish_capture(state, CaptureStatus::Cancelled),
                     Err(error) => {
-                        self.finish_capture(state, CaptureStatus::Cancelled)?;
+                        self.finish_capture(state, CaptureStatus::Cancelled);
                         state.chrome.close();
                         return Err(error);
                     }
@@ -238,7 +241,7 @@ impl Daemon {
         let id = random_id()?;
         self.audit.named(Event::Requested, &token.name)?;
         if let Err(error) = state.chrome.open(&self.paths, &url) {
-            self.audit.named(Event::Cancelled, &token.name)?;
+            self.audit.log_named(Event::Cancelled, &token.name);
             return Err(error);
         }
         let expires_at = OffsetDateTime::now_utc() + REQUEST_LIFETIME;
@@ -286,9 +289,8 @@ impl Daemon {
             state.open.as_ref().is_some_and(|open| open.id == id),
             "Token-Anfrage ist nicht offen"
         );
-        let finished = self.finish_capture(&mut state, CaptureStatus::Cancelled);
+        self.finish_capture(&mut state, CaptureStatus::Cancelled);
         state.chrome.close();
-        finished?;
         Ok(status_response(CaptureStatus::Cancelled))
     }
 
@@ -361,22 +363,38 @@ impl Daemon {
             .insert(secret)
             .map_err(|_| anyhow!("Token konnte nicht im Tresor gespeichert werden"))?;
         state.close_at = Some(Instant::now() + CLOSE_DELAY);
-        self.finish_capture(&mut state, CaptureStatus::Stored)?;
+        self.finish_capture(&mut state, CaptureStatus::Stored);
         Ok(status_response(CaptureStatus::Stored))
     }
 
-    fn run(&self, request: RunRequest) -> Result<Vec<u8>> {
+    fn run(&self, request: RunRequest, stream: &UnixStream) -> Result<Vec<u8>> {
         let prepared = Prepared::new(request, &self.paths)?;
-        let gate = self.approval_gate.lock().unwrap();
+        let known = || -> Result<bool> {
+            let vault = self.vault.lock().unwrap();
+            let approval = prepared.approval(&prepared.select(&vault)?);
+            Ok(vault
+                .approvals()
+                .iter()
+                .any(|stored| stored.key == approval.key))
+        };
+        // Only new commands wait for a prompt that is already on screen.
+        let gate = if known()? {
+            None
+        } else {
+            Some(self.approval_gate.lock().unwrap())
+        };
         ensure!(!process::stopping(), "Daemon wird beendet");
+        ensure!(!process::hung_up(stream.as_raw_fd()), "Anfrage beendet");
         let (mut approval, reason, names, audit_program, approval_redactor) = {
             let vault = self.vault.lock().unwrap();
             let selected = prepared.select(&vault)?;
             let approval = prepared.approval(&selected);
+            // Someone may have approved the same command while we waited.
             let needs_prompt = !vault
                 .approvals()
                 .iter()
                 .any(|stored| stored.key == approval.key);
+            ensure!(gate.is_some() || !needs_prompt, "Freigabe wurde gelöscht");
             let names = selected
                 .iter()
                 .map(|(_, secret)| secret.metadata.name.clone())
@@ -409,6 +427,7 @@ impl Daemon {
         drop(approval_redactor);
         let _running = self.running.read().unwrap();
         ensure!(!process::stopping(), "Daemon wird beendet");
+        ensure!(!process::hung_up(stream.as_raw_fd()), "Anfrage beendet");
         let (running, redactor) = {
             let mut vault = self.vault.lock().unwrap();
             let selected = prepared.select(&vault)?;
@@ -433,14 +452,16 @@ impl Daemon {
                 );
             }
             let redactor = Redactor::new(vault.secrets())?;
+            // Without a working log nothing starts.
+            audit(Event::Started, None)?;
             (prepared.start(&selected)?, redactor)
         };
         drop(gate);
         let finished = running.finish(redactor);
-        audit(
-            Event::Run,
-            finished.as_ref().ok().and_then(|output| output.exit_code),
-        )?;
+        let exit_code = finished.as_ref().ok().and_then(|output| output.exit_code);
+        if let Err(error) = audit(Event::Run, exit_code) {
+            eprintln!("keyferry: {error}");
+        }
         Ok(protocol::encode_run_output(finished?))
     }
 
@@ -458,6 +479,7 @@ impl Daemon {
 
     fn confirm(&self, name: &str, action: &str) -> Result<()> {
         let reason = format!("das Secret {} {action}", quote(name));
+        let _gate = self.approval_gate.lock().unwrap();
         if self.approver.approve(&reason) != ApprovalResult::Granted {
             self.audit.named(Event::ApprovalDenied, name)?;
             return Err(anyhow!("Freigabe abgelehnt"));
@@ -473,10 +495,7 @@ impl Daemon {
         note: String,
     ) -> Result<Vec<u8>> {
         ensure!(valid_name(&name), "Ungültiger Secret-Name");
-        ensure!(
-            note.chars().count() <= 200 && !note.chars().any(char::is_control),
-            "Ungültige Notiz"
-        );
+        ensure!(valid_note(&note), "Ungültige Notiz");
         let (value, provider) = checked(value)?;
         let created_at = now();
         let secret = Secret {
@@ -493,7 +512,7 @@ impl Daemon {
             value,
         };
         self.vault.lock().unwrap().insert(secret)?;
-        self.audit.named(Event::Added, &name)?;
+        self.audit.log_named(Event::Added, &name);
         Ok(ok_response())
     }
 
@@ -508,7 +527,7 @@ impl Daemon {
             .lock()
             .unwrap()
             .replace(&id, Secret { metadata, value })?;
-        self.audit.named(Event::Replaced, name)?;
+        self.audit.log_named(Event::Replaced, name);
         Ok(ok_response())
     }
 
@@ -524,7 +543,7 @@ impl Daemon {
                 .copy(secret.value.expose(), clipboard::LIFETIME),
             "Zwischenablage ist nicht verfügbar"
         );
-        self.audit.named(Event::Copied, name)?;
+        self.audit.log_named(Event::Copied, name);
         Ok(protocol::encode_response(&Response::Copied {
             clears_in_secs: clipboard::LIFETIME.as_secs(),
         }))
@@ -534,7 +553,7 @@ impl Daemon {
         let id = self.find(name)?.metadata.id.clone();
         self.confirm(name, "aus dem Tresor entfernen")?;
         self.vault.lock().unwrap().remove(&id)?;
-        self.audit.named(Event::Removed, name)?;
+        self.audit.log_named(Event::Removed, name);
         Ok(ok_response())
     }
 
@@ -589,7 +608,7 @@ impl Daemon {
                 self.receive_token(stream, pid, &request_id, value)
             }
             Request::CancelRequest { request_id } => self.cancel(&request_id),
-            Request::Run { run } => self.run(run),
+            Request::Run { run } => self.run(run, stream),
             Request::Add {
                 name,
                 value,
@@ -608,8 +627,7 @@ impl Daemon {
             })),
             Request::ForgetApproval { key } => {
                 self.vault.lock().unwrap().forget(&key)?;
-                self.audit
-                    .record(Event::ApprovalRemoved, Context::default())?;
+                self.audit.log(Event::ApprovalRemoved, Context::default());
                 Ok(ok_response())
             }
             Request::ListApprovals => {
@@ -629,8 +647,7 @@ impl Daemon {
             }
             Request::ClearApprovals => {
                 self.vault.lock().unwrap().clear_approvals()?;
-                self.audit
-                    .record(Event::ApprovalsCleared, Context::default())?;
+                self.audit.log(Event::ApprovalsCleared, Context::default());
                 Ok(ok_response())
             }
             #[cfg(feature = "testing")]

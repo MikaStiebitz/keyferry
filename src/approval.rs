@@ -117,12 +117,13 @@ pub fn make_approver(_paths: &crate::paths::Paths) -> anyhow::Result<Box<dyn App
     #[cfg(feature = "testing")]
     if let Some(value) = std::env::var_os("KEYFERRY_TEST_APPROVAL") {
         let allow = match value.to_str() {
-            Some("allow") => true,
+            Some("allow" | "slow") => true,
             Some("deny") => false,
             _ => anyhow::bail!("Ungültige Testfreigabe"),
         };
         return Ok(Box::new(TestApproval {
             allow,
+            slow: value == "slow",
             log: Mutex::new(_paths.base.join("test-approvals.log")),
         }));
     }
@@ -132,6 +133,7 @@ pub fn make_approver(_paths: &crate::paths::Paths) -> anyhow::Result<Box<dyn App
 #[cfg(feature = "testing")]
 struct TestApproval {
     allow: bool,
+    slow: bool,
     log: Mutex<std::path::PathBuf>,
 }
 
@@ -156,6 +158,9 @@ impl Approver for TestApproval {
             .custom_flags(libc::O_NOFOLLOW)
             .open(&*path)
             .and_then(|mut file| writeln!(file, "{reason}"));
+        if self.slow {
+            std::thread::sleep(Duration::from_millis(1500));
+        }
         if self.allow && logged.is_ok() && reason.chars().count() <= 4000 {
             ApprovalResult::Granted
         } else {

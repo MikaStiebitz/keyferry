@@ -86,6 +86,7 @@ const pages = {
   },
   offline: null, // same pages as `refused`
   quit: { form: `${FORM}<script>${PAGE_SCRIPT} until(panelShown).then(() => report('ready'));</script>` },
+  closed: { form: `${FORM}<script>${PAGE_SCRIPT} until(panelShown).then(() => report('ready')).then(() => window.close());</script>` },
 };
 
 pages.offline = pages.refused;
@@ -290,6 +291,13 @@ const scenarios = {
     const { request: ended } = await waitFor(stack, id);
     check('quit', 'geschlossenes Chrome bricht die Anfrage ab', ended.status === 'cancelled');
   },
+};
+
+scenarios.closed = async (stack) => {
+  const { request_id: id } = await request(stack, 'e2e-token');
+  await until('Formular', () => stack.state.reports.ready);
+  const { request: ended } = await waitFor(stack, id);
+  check('closed', 'geschlossenes Fenster bricht die Anfrage ab', ended.status === 'cancelled');
 };
 
 async function runScenario(name, tls, source) {
