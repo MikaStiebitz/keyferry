@@ -1,12 +1,12 @@
-# Keyferry: Design des ersten Schnitts (GitHub)
+# Keyferry: Design
 
 ## Ziel
 
-Eine KI kann GitHub-Tokens anfordern, unter einem Namen ablegen und für Befehle benutzen, ohne dass der Wert in Transkript, MCP-Antworten, Logs oder im Klartext auf der Platte landet.
+Eine KI kann GitHub-Tokens anfordern, unter einem Namen ablegen und für Befehle benutzen, ohne dass der Wert in Transkript, MCP-Antworten, Logs oder im Klartext auf der Platte landet. Der Mensch hat denselben Tresor als Mac-App: anlegen, kopieren, ersetzen, Freigaben entziehen.
 
 **Schutzumfang:** versehentliches Leaken. Die KI darf beliebige Befehle mit einem Secret vorschlagen, der Mensch gibt jeden neuen Befehl per Touch ID frei. Ein freigegebener bösartiger Befehl kann den Wert verschicken; davor schützt dieser Schnitt nicht.
 
-**Nicht dabei:** andere Dienste, Rezept-Format, Rotation, Team-Funktionen, `.env`-Export.
+**Nicht dabei:** automatisches Holen von Keys bei anderen Diensten als GitHub, Rotation, Team-Funktionen, `.env`-Export. Keys anderer Dienste legt der Mensch selbst an.
 
 ## Ansätze
 
@@ -27,14 +27,19 @@ Ein signiertes Rust-Programm `keyferry`:
 |---|---|
 | `daemon` | LaunchAgent. Tresor, Freigaben, Chrome-Start, Befehlsausführung. Unix-Socket. |
 | `mcp` | MCP-Server über stdio. Reicht Anfragen an den Daemon weiter. |
-| `native-host` | Von Chrome gestartet. Reicht Nachrichten der Extension an den Daemon weiter. |
-| `setup`, `uninstall`, `doctor`, `list`, `remove`, `approvals` | Für den Menschen. |
+| `app-bridge` | Von der Tresor-App gestartet. JSON-Zeilen über stdio, nur erlaubte Anfragen. |
+| Native Host | Von Chrome gestartet (erstes Argument `chrome-extension://…`). Reicht Nachrichten der Extension an den Daemon weiter. |
+| `setup`, `uninstall`, `doctor`, `list`, `add`, `copy`, `remove`, `approvals` | Für den Menschen. |
 
-Dazu eine Chrome-Extension (Manifest V3), nur für `https://github.com/settings/*`.
+Dazu:
+
+- eine Chrome-Extension (Manifest V3), nur für GitHub-Einstellungen und die Anmeldeseiten davor
+- eine SwiftUI-App mit Menüleisten-Menü
+- ein Skill, der Agenten erklärt, wann und wie sie Keyferry benutzen
 
 ## Regeln, die immer gelten
 
-1. **Kein Nachrichtentyp des Daemons gibt je einen Secret-Wert zurück**, an niemanden. Werte fließen nur hinein (Extension) und in die Umgebung eines freigegebenen Kindprozesses.
+1. **Kein Nachrichtentyp des Daemons gibt je einen Secret-Wert zurück**, an niemanden, auch nicht an die App. Werte fließen nur hinein (Extension, App, `keyferry add`), in die Umgebung eines freigegebenen Kindprozesses und nach Touch ID in die Zwischenablage.
 2. Der Daemon spricht nur mit Prozessen, die die eigene Code-Signatur tragen (Audit-Token des Sockets gegen die eigene Designated Requirement).
 3. Ein Token wird nur angenommen, wenn der Elternprozess des `native-host` genau das Chrome ist, das der Daemon gestartet hat, und eine offene Anfrage existiert.
 4. Fehlertexte, Logs und `Debug`-Ausgaben enthalten nie Werte.
@@ -47,14 +52,21 @@ Dazu eine Chrome-Extension (Manifest V3), nur für `https://github.com/settings/
 3. Der Mensch meldet sich an, wählt Repos und klickt auf „Generate token“.
 4. Das Content-Script sieht den Token per MutationObserver, verdeckt ihn sofort überall im DOM und schickt ihn über den Service Worker an `native-host` und Daemon.
 5. Der Daemon speichert ihn verschlüsselt und bestätigt. Die Seite zeigt eine Erfolgsmeldung, Chrome schließt sich kurz danach.
-6. Schlägt das Speichern fehl, kann der Mensch den Token auf der Seite wieder einblenden.
+6. Schlägt das Speichern fehl oder antwortet der Daemon nicht, bleibt der Token verdeckt. Der Mensch kann es erneut versuchen oder ihn einblenden.
 
 ## Befehl ausführen
 
 1. MCP-Tool `run_with_secrets`: `argv` als Liste, Arbeitsordner, Zuordnung Umgebungsvariable zu Secret-Name, Timeout.
 2. Freigabe-Schlüssel: Hash über Secret-IDs, Variablennamen, aufgelösten Programmpfad, SHA-256 des Programms, `argv` und Arbeitsordner. Unbekannt: Touch ID mit vollständig angezeigtem Befehl. Bestätigt: dauerhaft gemerkt, bis das Secret entfernt oder die Freigaben gelöscht werden.
 3. Der Daemon startet den Prozess selbst, ohne Shell, mit minimaler Umgebung und eigener Prozessgruppe.
-4. Die Ausgabe wird vollständig geschwärzt, bevor sie gekürzt wird: alle gespeicherten Werte roh, als Base64 (alle drei Ausrichtungen, auch URL-sicher), Hex und Prozent-kodiert, dazu Muster für GitHub-Tokens.
+4. Die Ausgabe wird vollständig geschwärzt, bevor sie gekürzt wird: alle gespeicherten Werte roh, als Base64 (alle drei Ausrichtungen, auch URL-sicher), Hex und Prozent-kodiert, dazu PEM-Blöcke zeilenweise und JSON-maskierte Werte.
+5. Unbekannte Secrets werden trotzdem erkannt (`detect.rs`): rund 30 Anbietermuster, private Schlüssel und zufällige Werte, die einem sprechenden Namen wie `API_KEY` zugewiesen sind.
+
+## Eigene Secrets
+
+- **Anlegen** braucht keine Freigabe: Es fließt nur etwas hinein. Den Anbieter erkennt der Daemon am Wert.
+- **Kopieren, Ersetzen, Entfernen** brauchen jedes Mal Touch ID. Beim Ersetzen bleiben die Freigaben gültig.
+- **Zwischenablage:** Der Daemon schreibt selbst hinein, als vertraulich markiert, ohne geräteübergreifende Zwischenablage, und leert sie nach 30 Sekunden, falls sie sich nicht geändert hat.
 
 ## Tresor
 
@@ -62,6 +74,7 @@ Eine Datei, XChaCha20-Poly1305, zufällige Nonce pro Schreibvorgang, atomar erse
 
 ## Bekannte Grenzen
 
+- Kopierte Werte kann bis zu 30 Sekunden lang jedes Programm desselben Nutzers aus der Zwischenablage lesen, auch ein Agent. Ein Agent kann das Kopieren auch selbst anstoßen; ohne Touch ID passiert dann nichts.
 - Prozesse desselben Nutzers können die Umgebung laufender Kindprozesse teilweise auslesen.
 - Befehle können Werte in Dateien schreiben oder so umformen, dass die Schwärzung sie nicht erkennt.
 - Skripte, die ein freigegebener Befehl aufruft, können sich nach der Freigabe ändern; nur das Programm selbst wird geprüft.

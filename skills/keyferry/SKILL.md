@@ -29,9 +29,9 @@ Keyferry keeps the user's secrets in a local vault. You work with names such as 
 |---|---|
 | `gh`, GitHub API | `GH_TOKEN` |
 | `stripe` | `STRIPE_API_KEY` |
-| `wrangler` | `CLOUDFLARE_API_TOKEN` |
-| `vercel` | pass `--token "$VERCEL_TOKEN"` through `sh -c` |
-| `npm publish` | `NODE_AUTH_TOKEN` |
+| `wrangler` | `CLOUDFLARE_API_TOKEN`; with several accounts also set `account_id` in the Wrangler config |
+| `vercel` | `VERCEL_TOKEN` |
+| `npm publish` | `NPM_TOKEN`, with the literal line `//registry.npmjs.org/:_authToken=${NPM_TOKEN}` in the project's `.npmrc` |
 | `supabase` | `SUPABASE_ACCESS_TOKEN` |
 
 ## Rules

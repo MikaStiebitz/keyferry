@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 58 880 134" role="img" aria-labelledby="t">
+  <title id="t">Der Agent schickt nur einen Namen. Keyferry fragt dich per Touch ID, startet den Befehl mit dem echten Wert und gibt die geschwärzte Ausgabe zurück.</title>
+  <style>
+    text { font: 15px -apple-system, system-ui, sans-serif; fill: #1f2328; }
+    .code { font: 13px ui-monospace, Menlo, monospace; }
+    .head { font-weight: 600; font-size: 17px; }
+    .soft { fill: #59636e; font-size: 13.5px; }
+    .box { fill: #f6f8fa; stroke: #d1d9e0; }
+    .core { fill: #ca1f7f; }
+    .core-text { fill: #fff; }
+    .line { stroke: #59636e; stroke-width: 1.5; fill: none; }
+    .tip { fill: #59636e; }
+    .secret { stroke: #ca1f7f; stroke-width: 3; fill: none; }
+    .secret-tip, .secret-text { fill: #ca1f7f; }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #f0f6fc; }
+      .soft { fill: #9198a1; }
+      .box { fill: #151b23; stroke: #3d444d; }
+      .line { stroke: #9198a1; }
+      .tip { fill: #9198a1; }
+      .secret { stroke: #f66eae; }
+      .secret-tip, .secret-text { fill: #f66eae; }
+      .core-text { fill: #fff; }
+    }
+  </style>
+  <rect class="box" x="1" y="70" width="190" height="110" rx="10"/>
+  <text class="head" x="21" y="103">Dein Agent</text>
+  <text class="soft" x="21" y="129">Claude Code, Codex</text>
+  <text class="soft" x="21" y="151">kennt nur Namen</text>
+
+  <rect class="core" x="345" y="70" width="190" height="110" rx="10"/>
+  <text class="head core-text" x="365" y="103">Keyferry</text>
+  <text class="core-text" font-size="13.5" x="365" y="129">Tresor auf deinem Mac</text>
+  <text class="core-text" font-size="13.5" x="365" y="151">fragt dich: Touch ID</text>
+
+  <rect class="box" x="689" y="70" width="190" height="110" rx="10"/>
+  <text class="head" x="709" y="103">Der Befehl</text>
+  <text class="code" x="709" y="129">gh pr list</text>
+  <text class="soft" x="709" y="151">bekommt den Wert</text>
+
+  <path class="line" d="M191 102H333"/><path class="tip" d="M345 102l-12-6v12z"/>
+  <text class="code" x="268" y="90" text-anchor="middle">github-docs-1</text>
+  <path class="secret" d="M535 102H676"/><path class="secret-tip" d="M689 102l-14-7v14z"/>
+  <text class="code secret-text" x="612" y="90" text-anchor="middle">github_pat_…</text>
+
+  <path class="line" d="M689 150H547"/><path class="tip" d="M535 150l12-6v12z"/>
+  <text class="soft" x="612" y="172" text-anchor="middle">Ausgabe</text>
+  <path class="line" d="M345 150H203"/><path class="tip" d="M191 150l12-6v12z"/>
+  <text class="soft" x="268" y="172" text-anchor="middle">geschwärzt</text>
+</svg>
