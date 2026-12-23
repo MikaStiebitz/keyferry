@@ -21,8 +21,8 @@ struct QuickCopy: View {
 
     private var locked: some View {
         VStack(spacing: 14) {
-            Text("Keyferry ist gesperrt").font(.headline)
-            Button { Task { await lock.unlock() } } label: { Label("Entsperren", systemImage: "touchid") }
+            Text("Keyferry is locked").font(.headline)
+            Button { Task { await lock.unlock() } } label: { Label("Unlock", systemImage: "touchid") }
                 .buttonStyle(.glassProminent).tint(.accentFill).controlSize(.large)
                 .disabled(lock.asking)
         }
@@ -33,7 +33,7 @@ struct QuickCopy: View {
         VStack(spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                TextField("Suchen", text: $search, prompt: Text("Secret kopieren"))
+                TextField("Search", text: $search, prompt: Text("Copy a secret"))
                     .textFieldStyle(.plain).font(.title3).focused($searching)
                     .onSubmit { if let first = matches.first { copy(first) } }
             }
@@ -54,14 +54,14 @@ struct QuickCopy: View {
                 .disabled(model.busy)
             }
             HStack {
-                Button("Tresor öffnen") { show() }
-                Button("Neu", systemImage: "plus") {
+                Button("Open Vault") { show() }
+                Button("New", systemImage: "plus") {
                     model.pane = .new
                     show()
                 }
                 Spacer()
-                Button("Beenden", systemImage: "power") { NSApp.terminate(nil) }
-                    .labelStyle(.iconOnly).help("Keyferry-App beenden")
+                Button("Quit", systemImage: "power") { NSApp.terminate(nil) }
+                    .labelStyle(.iconOnly).help("Quit the Keyferry app")
             }
             .buttonStyle(QuietButtonStyle())
         }
@@ -70,10 +70,10 @@ struct QuickCopy: View {
 
     private var empty: String {
         switch model.phase {
-        case .loading: "Lädt …"
-        case .offline: "Keyferry läuft nicht."
-        case .broken: "Der Tresor lässt sich nicht öffnen."
-        case .ready: model.secrets.isEmpty ? "Dein Tresor ist leer." : "Nichts gefunden."
+        case .loading: "Loading …"
+        case .offline: "Keyferry is not running."
+        case .broken: "The vault cannot be opened."
+        case .ready: model.secrets.isEmpty ? "Your vault is empty." : "Nothing found."
         }
     }
 
@@ -98,7 +98,7 @@ private struct QuickRow: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(secret.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                     if copied {
-                        Text("Kopiert").font(.callout).foregroundStyle(.secondary)
+                        Text("Copied").font(.callout).foregroundStyle(.secondary)
                     } else {
                         SecretStatus(secret: secret)
                     }

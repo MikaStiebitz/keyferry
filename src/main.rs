@@ -27,53 +27,53 @@ use anyhow::{Result, anyhow, ensure};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-const HELP: &str = "Keyferry: Secrets für KI-Agenten, ohne dass die KI sie sieht
+const HELP: &str = "Keyferry: secrets for AI agents that the AI never sees
 
 Secrets
-  keyferry list               Secrets auflisten
-  keyferry add <name>         Secret anlegen, Wert kommt aus der Standardeingabe
-                              (--project <name> ordnet es einem Projekt zu)
-  keyferry copy <name>        Secret für 30 Sekunden in die Zwischenablage kopieren
-  keyferry remove <name>      Secret entfernen
+  keyferry list               List the secrets
+  keyferry add <name>         Add a secret, the value comes from standard input
+                              (--project <name> puts it into a project)
+  keyferry copy <name>        Copy a secret to the clipboard for 30 seconds
+  keyferry remove <name>      Remove a secret
 
-Freigaben
-  keyferry approvals list     Freigegebene Befehle auflisten
-  keyferry approvals clear    Alle Freigaben entziehen
+Approvals
+  keyferry approvals list     List the approved commands
+  keyferry approvals clear    Revoke all approvals
 
-Einrichtung
-  keyferry doctor             Installation prüfen
-  keyferry uninstall          Entfernen, der Tresor bleibt (--delete-data löscht ihn)
-  keyferry --version          Version anzeigen
+Setup
+  keyferry doctor             Check the installation
+  keyferry uninstall          Remove Keyferry, keep the vault (--delete-data deletes it)
+  keyferry --version          Show the version
 
-Für Agenten: keyferry mcp startet den MCP-Server.";
+For agents: keyferry mcp starts the MCP server.";
 
 fn list(request: &str, key: &str, empty: &str) -> Result<()> {
     let reply = client::request(json!({"type": request}))?;
     let entries = reply[key]
         .as_array()
-        .ok_or_else(|| anyhow!("Ungültige Daemon-Antwort"))?;
+        .ok_or_else(|| anyhow!("Invalid reply from the daemon"))?;
     if entries.is_empty() {
         println!("{empty}");
     } else {
         for entry in entries {
             if let Some(name) = entry["name"].as_str() {
                 println!(
-                    "{name}\tProjekt: {}\tAblauf: {}",
-                    entry["project"].as_str().unwrap_or("keins"),
-                    entry["expires_at"].as_str().unwrap_or("nie")
+                    "{name}\tProject: {}\tExpires: {}",
+                    entry["project"].as_str().unwrap_or("none"),
+                    entry["expires_at"].as_str().unwrap_or("never")
                 );
             } else {
                 let argv = entry["argv"]
                     .as_array()
-                    .ok_or_else(|| anyhow!("Ungültige Daemon-Antwort"))?;
+                    .ok_or_else(|| anyhow!("Invalid reply from the daemon"))?;
                 let display = argv
                     .iter()
                     .filter_map(Value::as_str)
                     .collect::<Vec<_>>()
                     .join(" ");
                 println!(
-                    "{display}\tOrdner: {}",
-                    approval::quote(entry["cwd"].as_str().unwrap_or("unbekannt"))
+                    "{display}\tFolder: {}",
+                    approval::quote(entry["cwd"].as_str().unwrap_or("unknown"))
                 );
             }
         }
@@ -84,7 +84,7 @@ fn list(request: &str, key: &str, empty: &str) -> Result<()> {
 fn add(name: &str, project: Option<&str>) -> Result<()> {
     ensure!(
         !io::stdin().is_terminal(),
-        "Der Wert kommt aus der Standardeingabe, zum Beispiel: pbpaste | keyferry add {name}"
+        "The value comes from standard input, for example: pbpaste | keyferry add {name}"
     );
     let mut value = Zeroizing::new(String::with_capacity(128 * 1024));
     io::stdin()
@@ -109,7 +109,7 @@ fn add(name: &str, project: Option<&str>) -> Result<()> {
         },
     )?;
     client::parse(&client::exchange(&payload)?)?;
-    println!("Secret gespeichert.");
+    println!("Secret saved.");
     Ok(())
 }
 
@@ -130,10 +130,7 @@ fn raw_request() -> Result<()> {
 fn execute() -> Result<()> {
     let arguments = std::env::args_os()
         .skip(1)
-        .map(|arg| {
-            arg.into_string()
-                .map_err(|_| anyhow!("Ungültiges Argument"))
-        })
+        .map(|arg| arg.into_string().map_err(|_| anyhow!("Invalid argument")))
         .collect::<Result<Vec<_>>>()?;
     let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
     match arguments.as_slice() {
@@ -146,38 +143,38 @@ fn execute() -> Result<()> {
         ["setup", options @ ..] => return setup::setup(options),
         ["uninstall", options @ ..] => return setup::uninstall(options),
         ["doctor"] => {
-            ensure!(setup::doctor()?, "Nicht alles ist in Ordnung");
+            ensure!(setup::doctor()?, "Not everything is in order");
         }
         ["add", name] => return add(name, None),
         ["add", name, "--project", project] => return add(name, Some(project)),
         ["copy", name] => {
             let reply = client::request(json!({"type": "Copy", "name": name}))?;
             println!(
-                "Kopiert. Die Zwischenablage wird in {} Sekunden geleert.",
+                "Copied. The clipboard will be cleared in {} seconds.",
                 reply["clears_in_secs"]
             );
         }
-        ["list"] => return list("List", "secrets", "Keine Secrets gespeichert."),
+        ["list"] => return list("List", "secrets", "No secrets stored."),
         ["remove", name] => {
             client::request(json!({"type": "Remove", "name": name}))?;
-            println!("Secret entfernt.");
+            println!("Secret removed.");
         }
         ["approvals", "list"] => {
-            return list("ListApprovals", "approvals", "Keine Freigaben gespeichert.");
+            return list("ListApprovals", "approvals", "No approvals stored.");
         }
         ["approvals", "clear"] => {
             client::request(json!({"type": "ClearApprovals"}))?;
-            println!("Freigaben gelöscht.");
+            println!("Approvals revoked.");
         }
         [] | ["--help"] => {
             println!("{HELP}");
             #[cfg(feature = "testing")]
-            println!("  keyferry raw-request      JSON-Anfrage aus stdin senden");
+            println!("  keyferry raw-request      Send a JSON request from stdin");
         }
         ["--version"] => println!("keyferry {}", env!("CARGO_PKG_VERSION")),
         #[cfg(feature = "testing")]
         ["raw-request"] => return raw_request(),
-        _ => return Err(anyhow!("Unbekannter Aufruf. Siehe keyferry --help.")),
+        _ => return Err(anyhow!("Unknown command. See keyferry --help.")),
     }
     Ok(())
 }

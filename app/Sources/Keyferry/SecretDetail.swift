@@ -26,11 +26,11 @@ struct SecretDetail: View {
                                 Text(environment.name)
                             }
                         } else {
-                            Label("Umgebung", systemImage: "square.stack.3d.up")
+                            Label("Environment", systemImage: "square.stack.3d.up")
                         }
                     }
                     .menuStyle(.button).buttonStyle(QuietButtonStyle()).fixedSize()
-                    .accessibilityLabel(secret.environment.map { "Umgebung \($0.name)" } ?? "Umgebung wählen")
+                    .accessibilityLabel(secret.environment.map { "Environment \($0.name)" } ?? "Choose an environment")
                     NoteLine(secret: secret)
                 }
                 ViewThatFits(in: .horizontal) {
@@ -56,10 +56,10 @@ struct SecretDetail: View {
         .toolbar {
             ToolbarSpacer(.flexible)
             ToolbarItemGroup {
-                Button("Wert ersetzen", systemImage: "arrow.triangle.2.circlepath") { replacing = true }
-                    .help("Wert ersetzen")
-                Button("Secret entfernen", systemImage: "trash") { Task { await model.remove(secret) } }
-                    .help("Secret entfernen, fragt nach Touch ID")
+                Button("Replace Value", systemImage: "arrow.triangle.2.circlepath") { replacing = true }
+                    .help("Replace Value")
+                Button("Remove Secret", systemImage: "trash") { Task { await model.remove(secret) } }
+                    .help("Remove this secret, asks for Touch ID")
             }
         }
         .animation(.smooth(duration: 0.25), value: replacing)
@@ -70,11 +70,11 @@ struct SecretDetail: View {
             if let copied {
                 TimelineView(.periodic(from: copied.start, by: 1)) { context in
                     let left = max(0, Int(copied.end.timeIntervalSince(context.date).rounded(.up)))
-                    Text("Kopiert, wird in \(left) s geleert").monospacedDigit()
+                    Text("Copied, clears in \(left) s").monospacedDigit()
                 }
             } else if secret.source != nil {
                 Label {
-                    Text("Der Wert liegt in 1Password")
+                    Text("The value lives in 1Password")
                 } icon: {
                     ProviderMark(provider: .of(secret.source), size: 16)
                 }
@@ -85,31 +85,31 @@ struct SecretDetail: View {
             Button {
                 Task { await model.copy(secret) }
             } label: {
-                Label(copied == nil ? "Kopieren" : "Kopiert", systemImage: copied == nil ? "touchid" : "checkmark")
+                Label(copied == nil ? "Copy" : "Copied", systemImage: copied == nil ? "touchid" : "checkmark")
                     .contentTransition(.symbolEffect(.replace))
             }
             .buttonStyle(CardButtonStyle(ink: secret.kind.color))
             .disabled(model.busy)
-            .help("Fragt nach Touch ID (⇧⌘C)")
+            .help("Asks for Touch ID (⇧⌘C)")
         }
     }
 
     private var replaceForm: some View {
-        Pane(title: "Wert ersetzen") {
-            Field(label: "Neuer Wert", focused: editing) {
+        Pane(title: "Replace Value") {
+            Field(label: "New value", focused: editing) {
                 HStack {
-                    SecureField("Neuer Wert", text: $newValue, prompt: Text("Key oder Token")).focused($editing)
+                    SecureField("New value", text: $newValue, prompt: Text("Key or token")).focused($editing)
                     PasteButton(payloadType: String.self) { newValue = $0.first ?? "" }.labelStyle(.titleOnly).tint(.primary)
                 }
             } hint: {
-                Text("Name und freigegebene Befehle bleiben erhalten.")
+                Text("The name and the approved commands stay.")
             }
             LifetimePicker(days: $lifetime)
             HStack {
                 Spacer()
-                Button("Abbrechen", role: .cancel, action: closeReplace)
+                Button("Cancel", role: .cancel, action: closeReplace)
                     .buttonStyle(QuietButtonStyle()).keyboardShortcut(.cancelAction)
-                Button("Ersetzen") {
+                Button("Replace") {
                     Task {
                         if await model.replace(secret, value: newValue, days: lifetime) { closeReplace() }
                     }
@@ -130,9 +130,9 @@ struct SecretDetail: View {
 
     private var approvals: some View {
         let entries = model.approvals(for: secret)
-        return Pane(title: "Darf es benutzen") {
+        return Pane(title: "Allowed to use it") {
             if entries.isEmpty {
-                Text("Noch kein Befehl. Will dein Agent dieses Secret benutzen, fragt Touch ID dich zuerst.")
+                Text("No command yet. When your agent wants to use this secret, Touch ID asks you first.")
                     .foregroundStyle(.secondary)
             }
             ForEach(entries) { entry in
@@ -144,15 +144,15 @@ struct SecretDetail: View {
 
     private var runs: some View {
         let entries = Run.grouped(model.runs(of: secret)).prefix(6)
-        return Pane(title: "Zuletzt benutzt") {
-            if entries.isEmpty { Text("Noch nie.").foregroundStyle(.secondary) }
+        return Pane(title: "Recently used") {
+            if entries.isEmpty { Text("Never.").foregroundStyle(.secondary) }
             ForEach(entries) { run in
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Image(systemName: run.succeeded ? "checkmark.circle.fill" : "xmark.circle.fill")
                         .foregroundStyle(run.succeeded ? .green : .red)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(run.count > 1 ? "\(run.program) (\(run.count)-mal)" : run.program)
+                        Text(run.count > 1 ? "\(run.program) (\(run.count) times)" : run.program)
                             .fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                         Text("\(run.outcome), \(run.time.relative)").font(.callout).foregroundStyle(.secondary)
                     }
@@ -163,13 +163,13 @@ struct SecretDetail: View {
     }
 
     private var facts: some View {
-        Pane(title: "Angaben") {
+        Pane(title: "Details") {
             HStack(alignment: .top, spacing: 36) {
-                fact("Angelegt", secret.createdAt.day)
-                fact("Läuft ab", secret.expiresAt?.day ?? "Nie")
-                if let owner = secret.resourceOwner { fact("Besitzer", owner) }
+                fact("Created", secret.createdAt.day)
+                fact("Expires", secret.expiresAt?.day ?? "Never")
+                if let owner = secret.resourceOwner { fact("Owner", owner) }
                 if !secret.requestedPermissions.isEmpty {
-                    fact("Angeforderte Rechte", secret.requestedPermissions.sorted { $0.key < $1.key }
+                    fact("Requested permissions", secret.requestedPermissions.sorted { $0.key < $1.key }
                         .map { "\($0.key): \($0.value)" }.joined(separator: "\n"))
                 }
             }
@@ -195,11 +195,11 @@ private struct ProjectMenu: View {
         Menu {
             ProjectChoices(secret: secret) { naming = true }
         } label: {
-            Label(secret.project ?? "Projekt zuordnen", systemImage: "folder")
+            Label(secret.project ?? "Add to Project", systemImage: "folder")
         }
         .menuStyle(.button).buttonStyle(QuietButtonStyle()).fixedSize()
-        .accessibilityLabel(secret.project.map { "Projekt \($0)" } ?? "Projekt zuordnen")
-        .modifier(ProjectPrompt(title: "Neues Projekt", shown: $naming) { name in
+        .accessibilityLabel(secret.project.map { "Project \($0)" } ?? "Add to Project")
+        .modifier(ProjectPrompt(title: "New Project", shown: $naming) { name in
             await model.update(secret, project: name)
         })
     }
@@ -217,7 +217,7 @@ struct ProjectChoices: View {
                 set: { on in Task { await model.update(secret, project: on ? project : "") } }))
         }
         if !model.projects.isEmpty { Divider() }
-        Button("Neues Projekt …", action: create)
+        Button("New Project …", action: create)
     }
 }
 
@@ -247,9 +247,9 @@ struct ProjectPrompt: ViewModifier {
             .onChange(of: shown) { if shown { name = start } }
             .alert(title, isPresented: $shown) {
                 TextField("Name", text: $name)
-                Button("Sichern") { Task { await done(name) } }
+                Button("Save") { Task { await done(name) } }
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || name.count > 40)
-                Button("Abbrechen", role: .cancel) {}
+                Button("Cancel", role: .cancel) {}
             }
     }
 }
@@ -263,7 +263,7 @@ private struct NoteLine: View {
 
     var body: some View {
         if let draft {
-            TextField("Notiz", text: Binding(get: { draft }, set: { self.draft = String($0.prefix(200)) }))
+            TextField("Note", text: Binding(get: { draft }, set: { self.draft = String($0.prefix(200)) }))
                 .textFieldStyle(.plain).focused($editing)
                 .padding(.horizontal, 12).frame(minHeight: 28)
                 .background(.primary.opacity(0.07), in: .capsule)
@@ -274,12 +274,12 @@ private struct NoteLine: View {
                 .onChange(of: editing) { if !editing { save() } }
         } else {
             Button { draft = secret.note ?? "" } label: {
-                Text(secret.note ?? "Notiz hinzufügen")
+                Text(secret.note ?? "Add a note")
                     .foregroundStyle(secret.note == nil ? .secondary : .primary)
                     .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                     .contentShape(.rect)
             }
-            .buttonStyle(.plain).help("Notiz bearbeiten")
+            .buttonStyle(.plain).help("Edit the note")
         }
     }
 
@@ -304,10 +304,10 @@ private struct ApprovalRow: View {
                     .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: 0)
-            Button("Entziehen") { Task { await model.forget(entry) } }
+            Button("Revoke") { Task { await model.forget(entry) } }
                 .buttonStyle(QuietButtonStyle())
                 .disabled(model.busy)
-                .accessibilityLabel("Freigabe entziehen: \(command)")
+                .accessibilityLabel("Revoke approval: \(command)")
         }
     }
 }
@@ -322,12 +322,12 @@ private struct Run: Identifiable {
 
     var succeeded: Bool { exitCode == 0 }
     var outcome: String {
-        exitCode == 0 ? "erfolgreich" : exitCode.map { "Fehler \($0)" } ?? "abgebrochen"
+        exitCode == 0 ? "succeeded" : exitCode.map { "error \($0)" } ?? "cancelled"
     }
 
     static func grouped(_ entries: [Activity]) -> [Run] {
         entries.reduce(into: []) { runs, entry in
-            let program = ((entry.programPath ?? "Unbekannt") as NSString).lastPathComponent
+            let program = ((entry.programPath ?? "Unknown") as NSString).lastPathComponent
             if let last = runs.last, last.program == program, last.exitCode == entry.exitCode {
                 runs[runs.count - 1].count += 1
             } else {

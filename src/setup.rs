@@ -62,12 +62,12 @@ fn private_dir(path: &Path) -> Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(path)
-        .with_context(|| format!("Ordner konnte nicht angelegt werden: {}", path.display()))
+        .with_context(|| format!("Could not create the folder: {}", path.display()))
 }
 
 /// Replaces a file in one step. A running program keeps its old copy.
 fn write(path: &Path, content: &[u8], mode: u32) -> Result<()> {
-    let folder = path.parent().ok_or_else(|| anyhow!("Ungültiger Pfad"))?;
+    let folder = path.parent().ok_or_else(|| anyhow!("Invalid path"))?;
     private_dir(folder)?;
     let temporary = folder.join(format!(".keyferry-{}", keychain::random_id()?));
     let result = OpenOptions::new()
@@ -80,7 +80,7 @@ fn write(path: &Path, content: &[u8], mode: u32) -> Result<()> {
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
-    result.with_context(|| format!("Datei konnte nicht geschrieben werden: {}", path.display()))
+    result.with_context(|| format!("Could not write the file: {}", path.display()))
 }
 
 /// Removes a file, link or folder without following links. Missing is fine.
@@ -101,7 +101,7 @@ fn remove(path: &Path) -> Result<()> {
     }
     match result {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            Err(error).with_context(|| format!("Konnte nicht entfernt werden: {}", path.display()))
+            Err(error).with_context(|| format!("Could not remove: {}", path.display()))
         }
         _ => Ok(()),
     }
@@ -109,13 +109,13 @@ fn remove(path: &Path) -> Result<()> {
 
 /// `ditto` keeps the signature of an app bundle intact.
 fn replace_folder(from: &Path, to: &Path) -> Result<()> {
-    let folder = to.parent().ok_or_else(|| anyhow!("Ungültiger Pfad"))?;
+    let folder = to.parent().ok_or_else(|| anyhow!("Invalid path"))?;
     private_dir(folder)?;
     let temporary = folder.join(format!(".keyferry-{}", keychain::random_id()?));
     let copied = quiet(Command::new("/usr/bin/ditto").arg(from).arg(&temporary));
     if !copied {
         let _ = remove(&temporary);
-        bail!("Konnte nicht kopiert werden: {}", from.display());
+        bail!("Could not copy: {}", from.display());
     }
     remove(to)?;
     fs::rename(&temporary, to)?;
@@ -230,7 +230,7 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) -> Result<()> {
 fn stop_daemon() -> Result<()> {
     if loaded() {
         launchctl(&["bootout".as_ref(), format!("{}/{LABEL}", domain()).as_ref()]);
-        wait_until("Der alte Daemon lässt sich nicht beenden", || !loaded())?;
+        wait_until("The old daemon does not stop", || !loaded())?;
     }
     Ok(())
 }
@@ -278,13 +278,13 @@ fn options(arguments: &[&str]) -> Result<Options> {
             "--no-agents" => options.find_agents = false,
             "--allow-adhoc" => options.allow_adhoc = true,
             "--no-launchd" if cfg!(feature = "testing") => (),
-            other => bail!("Unbekannte Option: {other}"),
+            other => bail!("Unknown option: {other}"),
         }
     }
     options.find_agents &= !options.claude && !options.codex;
     ensure!(
         options.from.join("extension/manifest.json").is_file(),
-        "Bitte über das Installationsskript installieren"
+        "Please install with the install script"
     );
     Ok(options)
 }
@@ -292,13 +292,13 @@ fn options(arguments: &[&str]) -> Result<Options> {
 pub fn setup(arguments: &[&str]) -> Result<()> {
     ensure!(
         unsafe { libc::geteuid() } != 0,
-        "Bitte nicht als root installieren"
+        "Please do not install as root"
     );
     let options = options(arguments)?;
     let own = std::env::current_exe()?;
     ensure!(
         options.allow_adhoc || signed_by_developer(&own),
-        "keyferry ist nicht mit einem Entwicklerzertifikat signiert. Der Schlüsselbund würde nach jedem neuen Build erneut nachfragen. Trotzdem installieren: --allow-adhoc"
+        "keyferry is not signed with a developer certificate. The keychain would ask again after every new build. To install anyway: --allow-adhoc"
     );
     let paths = Paths::discover()?;
     let home = Home::new(&paths)?;
@@ -341,14 +341,14 @@ pub fn setup(arguments: &[&str]) -> Result<()> {
         stop_daemon()?;
         ensure!(
             launchctl(&["bootstrap".as_ref(), domain().as_ref(), home.agent.as_ref()]),
-            "Der Daemon konnte nicht bei launchd angemeldet werden"
+            "Could not register the daemon with launchd"
         );
         wait_until(
-            "Der Daemon antwortet nicht. Hilfe: keyferry doctor",
+            "The daemon does not answer. For help: keyferry doctor",
             running,
         )?;
     }
-    println!("✓ Keyferry ist installiert.");
+    println!("✓ Keyferry is installed.");
 
     let skill = fs::read(options.from.join("skills/keyferry/SKILL.md"))?;
     for (wanted, client, name, target) in [
@@ -358,12 +358,12 @@ pub fn setup(arguments: &[&str]) -> Result<()> {
         if wanted || (options.find_agents && installed(client)) {
             write(&target.join("SKILL.md"), &skill, 0o644)?;
             register(client, &binary)?;
-            println!("✓ {name} kennt Keyferry (MCP-Server und Skill). Neue Sitzungen benutzen es.");
+            println!("✓ {name} knows Keyferry (MCP server and skill). New sessions will use it.");
         }
     }
     if app.is_dir() {
         println!(
-            "  Tresor öffnen: open {}",
+            "  Open the vault: open {}",
             quote(&home.app.to_string_lossy())
         );
     }
@@ -383,7 +383,7 @@ fn installed(client: &str) -> bool {
 }
 
 fn register(client: &str, binary: &Path) -> Result<()> {
-    ensure!(installed(client), "{client} wurde nicht gefunden");
+    ensure!(installed(client), "{client} was not found");
     let scope: &[&str] = if client == "claude" {
         &["--scope", "user"]
     } else {
@@ -405,7 +405,7 @@ fn register(client: &str, binary: &Path) -> Result<()> {
                 .arg(binary)
                 .arg("mcp")
         ),
-        "{client} hat den MCP-Server nicht angenommen"
+        "{client} did not accept the MCP server"
     );
     Ok(())
 }
@@ -417,16 +417,16 @@ pub fn uninstall(arguments: &[&str]) -> Result<()> {
         match argument {
             "--delete-data" => delete_data = true,
             "--no-launchd" if cfg!(feature = "testing") => (),
-            other => bail!("Unbekannte Option: {other}"),
+            other => bail!("Unknown option: {other}"),
         }
     }
     let paths = Paths::discover()?;
     let home = Home::new(&paths)?;
     if delete_data {
         ensure!(
-            make_approver(&paths)?.approve("alle Secrets und den Tresor endgültig löschen")
+            make_approver(&paths)?.approve("permanently delete the vault with all its secrets")
                 == ApprovalResult::Granted,
-            "Freigabe abgelehnt"
+            "Approval denied"
         );
     }
     if launchd {
@@ -481,11 +481,11 @@ pub fn uninstall(arguments: &[&str]) -> Result<()> {
             remove(path)?;
         }
         remove(&paths.base.join("daemon.log"))?;
-        println!("✓ Keyferry und alle Secrets sind gelöscht.");
+        println!("✓ Keyferry and all secrets are deleted.");
     } else {
-        println!("✓ Keyferry ist entfernt. Dein verschlüsselter Tresor bleibt in:");
+        println!("✓ Keyferry is removed. Your encrypted vault stays in:");
         println!("  {}", paths.base.display());
-        println!("  Auch den Tresor löschen: vorher keyferry uninstall --delete-data benutzen.");
+        println!("  To delete the vault as well, use keyferry uninstall --delete-data instead.");
     }
     Ok(())
 }
@@ -495,11 +495,11 @@ pub fn doctor() -> Result<bool> {
     let home = Home::new(&paths)?;
     let binary = paths.installed_binary();
     let manifest = fs::read_to_string(host_manifest(&paths)).unwrap_or_default();
-    let reinstall = "Installation erneut ausführen";
+    let reinstall = "Run the installation again";
     let checks = [
-        ("Programm installiert", binary.is_file(), reinstall),
+        ("Program installed", binary.is_file(), reinstall),
         (
-            "Programm signiert",
+            "Program signed",
             quiet(
                 Command::new("/usr/bin/codesign")
                     .args(["--verify", "--strict"])
@@ -508,29 +508,29 @@ pub fn doctor() -> Result<bool> {
             reinstall,
         ),
         (
-            "Chrome-Erweiterung installiert",
+            "Chrome extension installed",
             paths.extension.join("manifest.json").is_file(),
             reinstall,
         ),
         (
-            "Chrome darf Keyferry ansprechen",
+            "Chrome may talk to Keyferry",
             manifest.contains(EXTENSION_ID),
             reinstall,
         ),
         (
-            "Google Chrome gefunden",
+            "Google Chrome found",
             peer::verify_chrome(Path::new(chrome::APP)).is_ok(),
-            "Google Chrome in /Applications installieren",
+            "Install Google Chrome in /Applications",
         ),
         (
-            "Daemon angemeldet",
+            "Daemon registered",
             home.agent.is_file() && loaded(),
             reinstall,
         ),
         (
-            "Daemon antwortet",
+            "Daemon answers",
             running(),
-            "Protokoll ansehen: ~/Library/Application Support/Keyferry/daemon.log",
+            "See the log: ~/Library/Application Support/Keyferry/daemon.log",
         ),
     ];
     for (name, passed, hint) in &checks {

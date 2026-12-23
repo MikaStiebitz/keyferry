@@ -15,18 +15,18 @@ pub fn exchange(payload: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let mut stream =
         UnixStream::connect(Paths::discover()?.socket).map_err(|error| match error.kind() {
             io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
-                anyhow!("Der Keyferry-Daemon läuft nicht. Hilfe: keyferry doctor")
+                anyhow!("The Keyferry daemon is not running. For help: keyferry doctor")
             }
-            _ => anyhow!("Der Keyferry-Daemon ist nicht erreichbar ({error})"),
+            _ => anyhow!("The Keyferry daemon cannot be reached ({error})"),
         })?;
     protocol::write_frame(&mut stream, payload)?;
     protocol::read_frame(&mut stream, REPLY_TIMEOUT)
-        .map_err(|_| anyhow!("Der Keyferry-Daemon hat die Verbindung abgelehnt oder beendet"))
+        .map_err(|_| anyhow!("The Keyferry daemon refused or closed the connection"))
 }
 
 pub fn parse(reply: &[u8]) -> Result<Value> {
     let reply: Value =
-        serde_json::from_slice(reply).map_err(|_| anyhow!("Ungültige Antwort des Daemons"))?;
+        serde_json::from_slice(reply).map_err(|_| anyhow!("Invalid reply from the daemon"))?;
     if let Some(error) = reply.get("error").and_then(Value::as_str) {
         bail!("{error}");
     }

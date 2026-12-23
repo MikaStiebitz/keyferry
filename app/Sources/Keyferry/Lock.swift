@@ -31,12 +31,12 @@ final class AppLock {
     }
 
     func unlock() async {
-        if await confirm("den Tresor öffnen") { locked = false }
+        if await confirm("open the vault") { locked = false }
     }
 
     /// Whoever wants to change the lock has to be able to open it.
     func set(_ on: Bool) async {
-        guard on != enabled, await confirm(on ? "die App-Sperre einschalten" : "die App-Sperre ausschalten") else { return }
+        guard on != enabled, await confirm(on ? "turn on the app lock" : "turn off the app lock") else { return }
         UserDefaults.standard.set(on, forKey: Self.key)
         locked = false
     }
@@ -79,12 +79,12 @@ struct LockedView: View {
     var body: some View {
         VStack(spacing: 0) {
             AppIcon()
-            Text("Keyferry ist gesperrt")
+            Text("Keyferry is locked")
                 .font(.system(size: 26, weight: .semibold, design: .rounded)).padding(.top, 20)
-            Text("Mit Touch ID oder dem Passwort deines Macs geht es weiter.")
+            Text("Use Touch ID or your Mac password to continue.")
                 .foregroundStyle(.secondary).padding(.top, 6)
             Button { Task { await lock.unlock() } } label: {
-                Label("Entsperren", systemImage: "touchid").padding(.horizontal, 6)
+                Label("Unlock", systemImage: "touchid").padding(.horizontal, 6)
             }
             .buttonStyle(.glassProminent).tint(.accentFill).controlSize(.extraLarge)
             .keyboardShortcut(.defaultAction)

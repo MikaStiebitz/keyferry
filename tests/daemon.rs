@@ -254,7 +254,7 @@ fn empty_list_and_capture_parent_check() {
     assert!(list.status.success());
     assert_eq!(
         String::from_utf8(list.stdout).unwrap().trim(),
-        "Keine Secrets gespeichert."
+        "No secrets stored."
     );
     for request in [
         json!({"type":"Capture", "request_id":"unused", "value":VALUE}),
@@ -265,7 +265,7 @@ fn empty_list_and_capture_parent_check() {
             response["error"]
                 .as_str()
                 .unwrap()
-                .contains("gestartete Chrome")
+                .contains("Chrome that Keyferry started")
         );
     }
 }
@@ -312,11 +312,11 @@ fn own_secrets_can_be_added_replaced_and_copied_without_showing_a_value() {
         add(NAME, NEW)["error"]
             .as_str()
             .unwrap()
-            .contains("vergeben")
+            .contains("already taken")
     );
     assert!(add("Falsch!", NEW)["error"].is_string());
-    let short = add("kurz", "geheim1");
-    assert!(!short.to_string().contains("geheim1"), "{short}");
+    let short = add("kurz", "secret1");
+    assert!(!short.to_string().contains("secret1"), "{short}");
 
     let secret = fixture.request(json!({"type": "List"}))["secrets"][0].clone();
     assert_eq!(secret["provider"], "stripe-test");
@@ -342,13 +342,7 @@ fn own_secrets_can_be_added_replaced_and_copied_without_showing_a_value() {
         fixture.request(json!({"type": "Copy", "name": NAME})),
         json!({"clears_in_secs": 30})
     );
-    assert!(
-        fixture
-            .approvals()
-            .last()
-            .unwrap()
-            .contains("Zwischenablage")
-    );
+    assert!(fixture.approvals().last().unwrap().contains("clipboard"));
 
     let approvals = fixture.request(json!({"type": "ListApprovals"}));
     let key = approvals["approvals"][0]["key"].clone();
@@ -383,7 +377,7 @@ fn denied_copy_replace_and_remove_change_nothing() {
     ] {
         assert_eq!(
             fixture.request(request),
-            json!({"error": "Freigabe abgelehnt"})
+            json!({"error": "Approval denied"})
         );
     }
     assert_eq!(fixture.request(json!({"type": "List"})), before);
@@ -399,11 +393,11 @@ fn linked_secret_stays_in_the_password_manager() {
         fs::write(&op, format!("#!/bin/sh\n{body}\n")).unwrap();
         fs::set_permissions(&op, fs::Permissions::from_mode(0o700)).unwrap();
     };
-    script("echo geheim >&2; exit 1");
+    script("echo hidden >&2; exit 1");
     let add = json!({"type": "Add", "name": "stripe-shop", "value": REFERENCE, "project": " Shop ", "environment": "production"});
     let failed = fixture.request(add.clone());
     assert!(failed["error"].as_str().unwrap().contains("1Password"));
-    assert!(!failed.to_string().contains("geheim"));
+    assert!(!failed.to_string().contains("hidden"));
     script(&format!(
         "[ \"$*\" = 'read --no-newline {REFERENCE}' ] && printf %s {VALUE}"
     ));
@@ -424,7 +418,7 @@ fn linked_secret_stays_in_the_password_manager() {
     assert_eq!(result["stdout"], "[keyferry:stripe-shop]\n", "{result}");
     let approvals = fixture.approvals();
     assert_eq!(approvals.len(), 1);
-    assert!(approvals[0].contains("(Produktion, als KEY)"));
+    assert!(approvals[0].contains("(Production, as KEY)"));
 
     // Notes and projects change without touching value or approvals.
     let update = json!({"type": "Update", "name": "stripe-shop", "note": "Kasse", "project": ""});
@@ -455,7 +449,7 @@ fn denied_run_is_not_cached() {
     fixture.seed();
     assert_eq!(
         fixture.run(&["/usr/bin/printenv", "T"], 2),
-        json!({"error": "Freigabe abgelehnt"})
+        json!({"error": "Approval denied"})
     );
     assert_eq!(fixture.approvals().len(), 1);
     assert_eq!(

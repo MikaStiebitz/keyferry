@@ -124,7 +124,7 @@ pub struct Spawn<'a> {
 pub fn environment(name: &[u8], value: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     ensure!(
         !name.contains(&0) && !value.contains(&0),
-        "Ungültige Prozessumgebung"
+        "Invalid process environment"
     );
     let mut entry = Zeroizing::new(Vec::with_capacity(name.len() + value.len() + 2));
     entry.extend_from_slice(name);
@@ -205,7 +205,7 @@ impl Spawn<'_> {
             ))?;
         }
         verify()?;
-        ensure!(!stopping(), "Daemon wird beendet");
+        ensure!(!stopping(), "The daemon is shutting down");
         let mut pid = 0;
         check(unsafe {
             libc::posix_spawn(
@@ -289,7 +289,7 @@ impl Drop for Child {
 }
 
 pub fn c_string(input: &str) -> Result<CString> {
-    CString::new(input).map_err(|_| anyhow::anyhow!("Befehl enthält ein NUL-Zeichen"))
+    CString::new(input).map_err(|_| anyhow::anyhow!("The command contains a NUL character"))
 }
 /// Whether the other side of a socket has closed it.
 pub fn hung_up(fd: libc::c_int) -> bool {

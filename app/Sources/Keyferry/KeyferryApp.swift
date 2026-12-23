@@ -20,18 +20,18 @@ struct KeyferryApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Neues Secret") { model.pane = .new }
+                Button("New Secret") { model.pane = .new }
                     .keyboardShortcut("n")
                     .disabled(lock.locked)
             }
             CommandMenu("Secret") {
-                Button("Kopieren") { act { await model.copy($0) } }
+                Button("Copy") { act { await model.copy($0) } }
                     .keyboardShortcut("c", modifiers: [.command, .shift])
                     .disabled(model.selected == nil || model.busy || lock.locked)
-                Button("Neu laden") { Task { await model.refresh() } }
+                Button("Reload") { Task { await model.refresh() } }
                     .keyboardShortcut("r")
                 Divider()
-                Button("Keyferry sperren") { lock.lock() }
+                Button("Lock Keyferry") { lock.lock() }
                     .keyboardShortcut("l", modifiers: [.command, .shift])
                     .disabled(!lockable || lock.locked)
             }
@@ -64,10 +64,10 @@ extension ShapeStyle where Self == Color {
 
 extension Date {
     var relative: String {
-        if abs(timeIntervalSinceNow) < 60 { return "gerade eben" }
-        return formatted(.relative(presentation: .named).locale(Locale(identifier: "de_DE")))
+        if abs(timeIntervalSinceNow) < 60 { return "just now" }
+        return formatted(.relative(presentation: .named).locale(Locale(identifier: "en_US")))
     }
     var day: String {
-        formatted(.dateTime.day().month(.wide).year().locale(Locale(identifier: "de_DE")))
+        formatted(.dateTime.day().month(.wide).year().locale(Locale(identifier: "en_US")))
     }
 }

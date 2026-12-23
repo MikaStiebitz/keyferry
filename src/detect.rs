@@ -253,14 +253,14 @@ mod tests {
     fn names_the_service_behind_a_database_address() {
         for (address, provider) in [
             (
-                "postgres://u:geheim-1@db.abc.supabase.co:5432/x",
+                "postgres://u:secret-1@db.abc.supabase.co:5432/x",
                 "supabase",
             ),
-            ("postgres://u:geheim-1@ep-a.eu.neon.tech/x", "neon"),
-            ("mongodb+srv://u:geheim-1@c.mongodb.net/x", "mongodb"),
-            ("rediss://u:geheim-1@cache.example.com", "redis"),
+            ("postgres://u:secret-1@ep-a.eu.neon.tech/x", "neon"),
+            ("mongodb+srv://u:secret-1@c.mongodb.net/x", "mongodb"),
+            ("rediss://u:secret-1@cache.example.com", "redis"),
             (
-                "postgres://u:geheim-1@example.com/supabase.co",
+                "postgres://u:secret-1@example.com/supabase.co",
                 "database-url",
             ),
         ] {
@@ -279,7 +279,7 @@ mod tests {
             "commit 9fceb02d0ae598e95dc970b74767f19372d61af8",
             "sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "https://github.com/settings/personal-access-tokens/new",
-            "task-ant-farm und sk-kurz",
+            "task-ant-farm and sk-short",
         ] {
             assert_eq!(hits(harmless), 0, "{harmless}");
         }

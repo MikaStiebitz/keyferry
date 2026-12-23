@@ -60,14 +60,14 @@ impl Approver for LocalApproval {
             if !show_details(reason) {
                 return ApprovalResult::Denied;
             }
-            "die Freigabe mit den zuvor angezeigten Details bestätigen"
+            "confirm the approval with the details you just saw"
         } else {
             reason
         };
         autoreleasepool(|_| unsafe {
             let context = LAContext::new();
             let reason = NSString::from_str(localized_reason);
-            let cancel = NSString::from_str("Ablehnen");
+            let cancel = NSString::from_str("Deny");
             context.setLocalizedCancelTitle(Some(&cancel));
             let (send, receive) = mpsc::sync_channel(1);
             let reply = RcBlock::new(move |success: Bool, _: *mut NSError| {
@@ -90,10 +90,10 @@ impl Approver for LocalApproval {
 }
 
 fn show_details(reason: &str) -> bool {
-    let title = CFString::new("Keyferry-Freigabe");
+    let title = CFString::new("Keyferry approval");
     let message = CFString::new(reason);
-    let deny = CFString::new("Ablehnen");
-    let accept = CFString::new("Weiter");
+    let deny = CFString::new("Deny");
+    let accept = CFString::new("Continue");
     let mut response = 0;
     let status = unsafe {
         CFUserNotificationDisplayAlert(
@@ -119,7 +119,7 @@ pub fn make_approver(_paths: &crate::paths::Paths) -> anyhow::Result<Box<dyn App
         let allow = match value.to_str() {
             Some("allow" | "slow") => true,
             Some("deny") => false,
-            _ => anyhow::bail!("Ungültige Testfreigabe"),
+            _ => anyhow::bail!("Invalid test approval"),
         };
         return Ok(Box::new(TestApproval {
             allow,

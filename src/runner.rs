@@ -57,48 +57,45 @@ impl Prepared {
     pub fn new(request: RunRequest, paths: &Paths) -> Result<Self> {
         ensure!(
             !request.argv.is_empty() && !request.argv[0].is_empty(),
-            "Befehl fehlt"
+            "The command is missing"
         );
-        ensure!(
-            !request.env.is_empty(),
-            "Mindestens ein Secret ist erforderlich"
-        );
+        ensure!(!request.env.is_empty(), "At least one secret is required");
         ensure!(
             (1..=600).contains(&request.timeout_secs),
-            "Zeitlimit muss zwischen 1 und 600 Sekunden liegen"
+            "The timeout must be between 1 and 600 seconds"
         );
         ensure!(
             request.env.keys().all(|name| allowed_env(name)),
-            "Unzulässiger Umgebungsvariablenname"
+            "This environment variable name is not allowed"
         );
         ensure!(
             request
                 .env
                 .values()
                 .all(|name| crate::github::valid_name(name)),
-            "Ungültiger Secret-Verweis"
+            "Invalid secret reference"
         );
         let search_path = match fs::read(&paths.config) {
             Ok(bytes) => {
                 serde_json::from_slice::<Config>(&bytes)
-                    .map_err(|_| anyhow!("Ungültige config.json"))?
+                    .map_err(|_| anyhow!("Invalid config.json"))?
                     .path
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => DEFAULT_PATH.into(),
-            Err(_) => return Err(anyhow!("config.json konnte nicht gelesen werden")),
+            Err(_) => return Err(anyhow!("Could not read config.json")),
         };
         ensure!(
             std::env::split_paths(&search_path).all(|entry| entry.is_absolute()),
-            "PATH darf nur absolute Ordner enthalten"
+            "PATH may only contain absolute folders"
         );
         let program = resolve(&request.argv[0], &search_path)?;
         let cwd = fs::canonicalize(&request.cwd)
-            .map_err(|_| anyhow!("Arbeitsordner konnte nicht aufgelöst werden"))?;
+            .map_err(|_| anyhow!("Could not resolve the working directory"))?;
         ensure!(
             program.to_str().is_some() && cwd.to_str().is_some(),
-            "Programmpfad und Arbeitsordner müssen UTF-8 sein"
+            "The program path and the working directory must be UTF-8"
         );
-        ensure!(cwd.is_dir(), "Arbeitsordner ist kein Verzeichnis");
+        ensure!(cwd.is_dir(), "The working directory is not a directory");
         let argv = request
             .argv
             .iter()
@@ -129,7 +126,7 @@ impl Prepared {
                         secret.metadata.name == *name
                             && secret.metadata.expires_at.is_none_or(|expiry| expiry > now)
                     })
-                    .ok_or_else(|| anyhow!("Unbekanntes oder abgelaufenes Secret „{name}“"))?;
+                    .ok_or_else(|| anyhow!("Unknown or expired secret “{name}”"))?;
                 Ok((variable.clone(), Arc::clone(found)))
             })
             .collect()
@@ -163,18 +160,18 @@ impl Prepared {
                     .metadata
                     .environment
                     .map_or(String::new(), |place| format!("{}, ", place.label()));
-                format!("„{}“ ({place}als {variable})", secret.metadata.name)
+                format!("“{}” ({place}as {variable})", secret.metadata.name)
             })
             .collect::<Vec<_>>()
             .join(", ");
         let program = quote(&self.program.to_string_lossy());
         let subject = if selected.len() == 1 {
-            "das Secret"
+            "the secret"
         } else {
-            "die Secrets"
+            "the secrets"
         };
         format!(
-            "{subject} {bindings} für diesen Befehl dauerhaft freigeben: {}  –  Programm: {program}  –  Ordner: {}",
+            "let this command use {subject} {bindings} from now on: {}  –  Program: {program}  –  Folder: {}",
             approval.argv.join(" "),
             quote(&approval.cwd)
         )
@@ -221,7 +218,7 @@ impl Prepared {
         .start(|| {
             ensure!(
                 file_hash(&self.program)? == self.hash,
-                "Programm wurde seit der Freigabe geändert"
+                "The program has changed since it was approved"
             );
             Ok(())
         })?;
@@ -269,28 +266,28 @@ fn resolve(name: &str, path: &str) -> Result<PathBuf> {
     };
     let path_name = Path::new(name);
     if path_name.is_absolute() {
-        return valid(path_name).ok_or_else(|| anyhow!("Programm ist nicht ausführbar"));
+        return valid(path_name).ok_or_else(|| anyhow!("The program is not executable"));
     }
     ensure!(
         !name.contains('/') && !matches!(name, "." | ".."),
-        "Relative Programmpfade sind unzulässig"
+        "Relative program paths are not allowed"
     );
     std::env::split_paths(path)
         .find_map(|dir| valid(&dir.join(name)))
-        .ok_or_else(|| anyhow!("Programm nicht im PATH gefunden"))
+        .ok_or_else(|| anyhow!("The program was not found in PATH"))
 }
 
 fn file_hash(path: &Path) -> Result<[u8; 32]> {
     type Known = HashMap<PathBuf, (Stamp, [u8; 32])>;
     static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Default::default);
-    let error = || anyhow!("Programm konnte nicht geprüft werden");
+    let error = || anyhow!("Could not check the program");
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
         .open(path)
         .map_err(|_| error())?;
     let metadata = file.metadata().map_err(|_| error())?;
-    ensure!(metadata.is_file(), "Programm ist keine reguläre Datei");
+    ensure!(metadata.is_file(), "The program is not a regular file");
     let stamp = stamp(&metadata);
     if let Some((known, hash)) = KNOWN.lock().unwrap().get(path)
         && *known == stamp
@@ -310,7 +307,7 @@ fn file_hash(path: &Path) -> Result<[u8; 32]> {
     let after = file.metadata().map_err(|_| error())?;
     ensure!(
         self::stamp(&after) == stamp,
-        "Programm wurde während der Prüfung geändert"
+        "The program changed while it was being checked"
     );
     KNOWN.lock().unwrap().insert(path.to_owned(), (stamp, hash));
     Ok(hash)
@@ -428,7 +425,7 @@ impl Running {
                 Ok((self.child.kill_and_reap()?.code(), timed_out))
             })();
             finished.store(true, Ordering::Release);
-            let error = || anyhow!("Befehlsausgabe konnte nicht gelesen werden");
+            let error = || anyhow!("Could not read the command output");
             let (stdout, out_cut) =
                 redactor.finish(out.join().map_err(|_| error())?.map_err(|_| error())?);
             let (stderr, err_cut) =

@@ -1,7 +1,7 @@
 'use strict';
 
 const HOST = 'dev.keyferry.host';
-const UNAVAILABLE = { ok: false, message: 'Keyferry ist nicht erreichbar.' };
+const UNAVAILABLE = { ok: false, message: 'Keyferry cannot be reached.' };
 const REQUEST_ID = /^[0-9a-f]{32}$/;
 
 // Rebuild every message from checked fields, so nothing else a compromised

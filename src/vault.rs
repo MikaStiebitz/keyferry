@@ -38,10 +38,10 @@ pub enum Environment {
 impl Environment {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Development => "Entwicklung",
+            Self::Development => "Development",
             Self::Test => "Test",
             Self::Staging => "Staging",
-            Self::Production => "Produktion",
+            Self::Production => "Production",
         }
     }
 }
@@ -153,7 +153,7 @@ impl Vault {
                 input.read_to_end(&mut file)?;
                 ensure!(
                     file.len() >= HEADER + 16 && file.starts_with(MAGIC),
-                    "Ungültiges Tresorformat"
+                    "Invalid vault format"
                 );
                 let nonce: XNonce = file[4..HEADER].try_into()?;
                 let tag: Tag = file[file.len() - 16..].try_into()?;
@@ -168,9 +168,9 @@ impl Vault {
                         (&mut plaintext[HEADER..end]).into(),
                         &tag,
                     )
-                    .map_err(|_| anyhow!("Tresor konnte nicht authentifiziert werden"))?;
+                    .map_err(|_| anyhow!("The vault could not be authenticated"))?;
                 serde_json::from_slice(&plaintext[HEADER..end])
-                    .map_err(|_| anyhow!("Ungültiger Tresorinhalt"))?
+                    .map_err(|_| anyhow!("Invalid vault content"))?
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Contents::default(),
             Err(error) => return Err(error.into()),
@@ -187,7 +187,7 @@ impl Vault {
     pub fn ensure_available(&self) -> Result<()> {
         ensure!(
             !self.directory_sync_failed,
-            "Tresor muss nach einem Dateisystemfehler neu geöffnet werden"
+            "The vault must be reopened after a file system error"
         );
         Ok(())
     }
@@ -206,7 +206,7 @@ impl Vault {
                 .secrets
                 .iter()
                 .any(|entry| entry.metadata.name == secret.metadata.name),
-            "Secret-Name bereits vergeben"
+            "This secret name is already taken"
         );
         let secret = Arc::new(secret);
         let mut next = self.secrets.clone();
@@ -223,7 +223,7 @@ impl Vault {
             .secrets
             .iter()
             .position(|entry| Arc::ptr_eq(entry, old))
-            .ok_or_else(|| anyhow!("Secret wurde inzwischen geändert oder entfernt"))?;
+            .ok_or_else(|| anyhow!("The secret has been changed or removed in the meantime"))?;
         let mut next = self.secrets.clone();
         next[index] = Arc::new(secret);
         self.persist(&next, &self.approvals.clone())?;
@@ -236,7 +236,7 @@ impl Vault {
         next.retain(|entry| entry.metadata.id != id);
         ensure!(
             next.len() != self.secrets.len(),
-            "Secret wurde bereits entfernt"
+            "The secret was already removed"
         );
         let mut approvals = self.approvals.clone();
         approvals.retain(|approval| !approval.secret_ids.iter().any(|entry| entry == id));
@@ -262,7 +262,7 @@ impl Vault {
         next.retain(|entry| entry.key != key);
         ensure!(
             next.len() != self.approvals.len(),
-            "Freigabe wurde bereits entzogen"
+            "The approval was already revoked"
         );
         self.persist(&self.secrets.clone(), &next)?;
         self.approvals = next;
@@ -289,20 +289,20 @@ impl Vault {
         };
         let mut size = ByteCount::default();
         serde_json::to_writer(&mut size, &contents)
-            .map_err(|_| anyhow!("Tresor konnte nicht serialisiert werden"))?;
+            .map_err(|_| anyhow!("Could not serialize the vault"))?;
         let mut plaintext = Zeroizing::new(Vec::with_capacity(size.0));
         serde_json::to_writer(&mut *plaintext, &contents)
-            .map_err(|_| anyhow!("Tresor konnte nicht serialisiert werden"))?;
+            .map_err(|_| anyhow!("Could not serialize the vault"))?;
         let nonce: XNonce = (*random::<24>()?).into();
         let cipher = XChaCha20Poly1305::new(self.key.as_ref().try_into()?);
         let tag = cipher
             .encrypt_inout_detached(&nonce, MAGIC, plaintext.as_mut_slice().into())
-            .map_err(|_| anyhow!("Tresor konnte nicht verschlüsselt werden"))?;
+            .map_err(|_| anyhow!("Could not encrypt the vault"))?;
 
         let parent = self
             .path
             .parent()
-            .ok_or_else(|| anyhow!("Ungültiger Tresorpfad"))?;
+            .ok_or_else(|| anyhow!("Invalid vault path"))?;
         let directory = File::open(parent)?;
         let temp = parent.join(format!(".vault-{}", random_id()?));
         let mut file = OpenOptions::new()

@@ -9,11 +9,11 @@ stage="$repo/target/stage"
 app="$stage/Keyferry.app"
 fail() { echo "✗ $*" >&2; exit 1; }
 
-command -v cargo >/dev/null || fail "Rust fehlt. Installieren mit: brew install rust"
-command -v swift >/dev/null || fail "Xcode oder die Command Line Tools fehlen."
-[[ -d "/Applications/Google Chrome.app" ]] || fail "Google Chrome fehlt in /Applications."
+command -v cargo >/dev/null || fail "Rust is missing. Install it with: brew install rust"
+command -v swift >/dev/null || fail "Xcode or the Command Line Tools are missing."
+[[ -d "/Applications/Google Chrome.app" ]] || fail "Google Chrome is missing in /Applications."
 
-echo "Baue Keyferry …"
+echo "Building Keyferry …"
 cargo build --release --quiet --manifest-path "$repo/Cargo.toml" --target-dir "$repo/target"
 swift build --configuration release --quiet --package-path "$repo/app"
 
@@ -34,7 +34,7 @@ identity="${KEYFERRY_SIGN_IDENTITY:-}"
 
 args=(setup --from "$stage")
 if [[ -z "$identity" ]]; then
-  echo "! Kein Signaturzertifikat gefunden. Der Schlüsselbund fragt dann nach jedem neuen Build erneut nach." >&2
+  echo "! No signing certificate found. The keychain will ask again after every new build." >&2
   identity="-"
   args+=(--allow-adhoc)
 fi
@@ -42,5 +42,5 @@ codesign --force --options runtime --identifier dev.keyferry --sign "$identity" 
 codesign --force --options runtime --sign "$identity" "$app"
 codesign --verify --strict "$stage/keyferry" "$app"
 
-[[ -z "${KEYFERRY_BUILD_ONLY:-}" ]] || { echo "✓ Gebaut und signiert: target/stage"; exit 0; }
+[[ -z "${KEYFERRY_BUILD_ONLY:-}" ]] || { echo "✓ Built and signed: target/stage"; exit 0; }
 exec "$stage/keyferry" "${args[@]}" "$@"

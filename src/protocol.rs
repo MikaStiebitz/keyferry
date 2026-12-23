@@ -119,10 +119,10 @@ pub enum CaptureStatus {
 impl CaptureStatus {
     pub fn message(self) -> &'static str {
         match self {
-            Self::Pending => "Token-Anfrage ist offen",
-            Self::Stored => "Token gespeichert",
-            Self::Expired => "Token-Anfrage abgelaufen",
-            Self::Cancelled => "Token-Anfrage abgebrochen",
+            Self::Pending => "The token request is open",
+            Self::Stored => "Token stored",
+            Self::Expired => "The token request has expired",
+            Self::Cancelled => "The token request was cancelled",
         }
     }
 }
@@ -184,7 +184,7 @@ pub enum Response<'a> {
 
 pub fn read_request(stream: &mut UnixStream) -> Result<Request> {
     let frame = read_frame(stream, FRAME_TIMEOUT)?;
-    serde_json::from_slice(&frame).map_err(|_| anyhow!("Ungültige Anfrage"))
+    serde_json::from_slice(&frame).map_err(|_| anyhow!("Invalid request"))
 }
 
 /// Socket timeouts are no option here: macOS refuses to set them once the
@@ -218,14 +218,14 @@ pub fn read_frame(stream: &mut UnixStream, timeout: Duration) -> Result<Zeroizin
     let mut header = [0; 4];
     read(&mut header)?;
     let length = u32::from_be_bytes(header) as usize;
-    ensure!(length <= MAX_FRAME, "Nachricht überschreitet 1 MiB");
+    ensure!(length <= MAX_FRAME, "The message exceeds 1 MiB");
     let mut payload = Zeroizing::new(vec![0; length]);
     read(&mut payload)?;
     Ok(payload)
 }
 
 pub fn write_frame(stream: &mut UnixStream, payload: &[u8]) -> Result<()> {
-    ensure!(payload.len() <= MAX_FRAME, "Nachricht überschreitet 1 MiB");
+    ensure!(payload.len() <= MAX_FRAME, "The message exceeds 1 MiB");
     let deadline = Instant::now() + FRAME_TIMEOUT;
     stream.set_nonblocking(true)?;
     for mut bytes in [&(payload.len() as u32).to_be_bytes()[..], payload] {
@@ -247,9 +247,7 @@ pub fn write_frame(stream: &mut UnixStream, payload: &[u8]) -> Result<()> {
 pub fn encode_response(response: &Response<'_>) -> Vec<u8> {
     match serde_json::to_vec(response) {
         Ok(bytes) if bytes.len() <= MAX_FRAME => bytes,
-        _ => r#"{"error":"Antwort konnte nicht übertragen werden"}"#
-            .as_bytes()
-            .to_vec(),
+        _ => r#"{"error":"Could not transfer the reply"}"#.as_bytes().to_vec(),
     }
 }
 
@@ -282,7 +280,7 @@ pub fn encode_run_output(mut output: RunOutput) -> Vec<u8> {
     output.truncated = true;
     fits(&output).unwrap_or_else(|| {
         encode_response(&Response::Error {
-            error: "Befehlsausgabe konnte nicht übertragen werden",
+            error: "Could not transfer the command output",
         })
     })
 }

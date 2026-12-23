@@ -38,7 +38,7 @@ actor Bridge {
             do {
                 try input.write(contentsOf: line)
             } catch {
-                finish(id, .failure(BridgeError(message: "Keyferry antwortet nicht.")))
+                finish(id, .failure(BridgeError(message: "Keyferry is not answering.")))
             }
         }
     }
@@ -56,7 +56,7 @@ actor Bridge {
         do {
             try process.run()
         } catch {
-            throw BridgeError(message: "Keyferry ist nicht installiert.")
+            throw BridgeError(message: "Keyferry is not installed.")
         }
         // A closed pipe must surface as an error, not as SIGPIPE.
         _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
@@ -86,7 +86,7 @@ actor Bridge {
             let id = object["id"] as? Int
         else {
             // Nobody may wait forever for an answer that cannot be assigned.
-            failAll("Unverständliche Antwort.")
+            failAll("The reply makes no sense.")
             return
         }
         if let message = object["error"] as? String {
@@ -96,7 +96,7 @@ actor Bridge {
         {
             finish(id, .success(data))
         } else {
-            finish(id, .failure(BridgeError(message: "Unverständliche Antwort.")))
+            finish(id, .failure(BridgeError(message: "The reply makes no sense.")))
         }
     }
 
@@ -108,7 +108,7 @@ actor Bridge {
         guard process === ended else { return }
         process = nil
         input = nil
-        failAll("Keyferry antwortet nicht.")
+        failAll("Keyferry is not answering.")
     }
 
     private func failAll(_ message: String) {

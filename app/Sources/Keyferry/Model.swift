@@ -7,10 +7,10 @@ enum Place: String, Codable, CaseIterable {
 
     var name: String {
         switch self {
-        case .development: "Entwicklung"
+        case .development: "Development"
         case .test: "Test"
         case .staging: "Staging"
-        case .production: "Produktion"
+        case .production: "Production"
         }
     }
 

@@ -104,13 +104,13 @@ impl Audit {
         let mut sealed = record.to_vec();
         let tag = XChaCha20Poly1305::new(self.key.as_ref().try_into()?)
             .encrypt_inout_detached(&nonce, CONTEXT, sealed.as_mut_slice().into())
-            .map_err(|_| anyhow!("Audit-Eintrag konnte nicht verschlüsselt werden"))?;
+            .map_err(|_| anyhow!("Could not encrypt the audit entry"))?;
         let line = [nonce.as_slice(), &sealed, tag.as_slice()].concat();
         self.file
             .lock()
             .unwrap()
             .write_all(format!("{}\n", hex::encode(line)).as_bytes())
-            .map_err(|_| anyhow!("Audit-Eintrag konnte nicht geschrieben werden"))
+            .map_err(|_| anyhow!("Could not write the audit entry"))
     }
 
     fn read(&self, line: &[u8]) -> Option<Value> {
@@ -134,8 +134,8 @@ impl Audit {
             argv_sha256: context.argv_sha256,
             exit_code: context.exit_code,
         };
-        let record = serde_json::to_vec(&record)
-            .map_err(|_| anyhow!("Audit-Eintrag konnte nicht erstellt werden"))?;
+        let record =
+            serde_json::to_vec(&record).map_err(|_| anyhow!("Could not create the audit entry"))?;
         self.write(&record)
     }
 

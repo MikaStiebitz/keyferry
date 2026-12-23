@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 58 880 134" role="img" aria-labelledby="t">
-  <title id="t">Der Agent schickt nur einen Namen. Keyferry fragt dich per Touch ID, startet den Befehl mit dem echten Wert und gibt die geschwärzte Ausgabe zurück.</title>
+  <title id="t">The agent only sends a name. Keyferry asks you with Touch ID, starts the command with the real value and returns the redacted output.</title>
   <style>
     text { font: 15px -apple-system, system-ui, sans-serif; fill: #1f2328; }
     .code { font: 13px ui-monospace, Menlo, monospace; }
@@ -24,19 +24,19 @@
     }
   </style>
   <rect class="box" x="1" y="70" width="190" height="110" rx="10"/>
-  <text class="head" x="21" y="103">Dein Agent</text>
+  <text class="head" x="21" y="103">Your agent</text>
   <text class="soft" x="21" y="129">Claude Code, Codex</text>
-  <text class="soft" x="21" y="151">kennt nur Namen</text>
+  <text class="soft" x="21" y="151">only knows names</text>
 
   <rect class="core" x="345" y="70" width="190" height="110" rx="10"/>
   <text class="head core-text" x="365" y="103">Keyferry</text>
-  <text class="core-text" font-size="13.5" x="365" y="129">Tresor auf deinem Mac</text>
-  <text class="core-text" font-size="13.5" x="365" y="151">fragt dich: Touch ID</text>
+  <text class="core-text" font-size="13.5" x="365" y="129">Vault on your Mac</text>
+  <text class="core-text" font-size="13.5" x="365" y="151">asks you: Touch ID</text>
 
   <rect class="box" x="689" y="70" width="190" height="110" rx="10"/>
-  <text class="head" x="709" y="103">Der Befehl</text>
+  <text class="head" x="709" y="103">The command</text>
   <text class="code" x="709" y="129">gh pr list</text>
-  <text class="soft" x="709" y="151">bekommt den Wert</text>
+  <text class="soft" x="709" y="151">gets the value</text>
 
   <path class="line" d="M191 102H333"/><path class="tip" d="M345 102l-12-6v12z"/>
   <text class="code" x="268" y="90" text-anchor="middle">github-docs-1</text>
@@ -44,7 +44,7 @@
   <text class="code secret-text" x="612" y="90" text-anchor="middle">github_pat_…</text>
 
   <path class="line" d="M689 150H547"/><path class="tip" d="M535 150l12-6v12z"/>
-  <text class="soft" x="612" y="172" text-anchor="middle">Ausgabe</text>
+  <text class="soft" x="612" y="172" text-anchor="middle">output</text>
   <path class="line" d="M345 150H203"/><path class="tip" d="M191 150l12-6v12z"/>
-  <text class="soft" x="268" y="172" text-anchor="middle">geschwärzt</text>
+  <text class="soft" x="268" y="172" text-anchor="middle">redacted</text>
 </svg>

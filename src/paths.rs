@@ -33,10 +33,7 @@ pub fn user() -> Result<User> {
             &mut found,
         )
     };
-    ensure!(
-        status == 0 && !found.is_null(),
-        "Benutzerkonto nicht gefunden"
-    );
+    ensure!(status == 0 && !found.is_null(), "User account not found");
     let entry = unsafe { entry.assume_init() };
     let copy = |ptr| OsString::from_vec(unsafe { CStr::from_ptr(ptr) }.to_bytes().to_vec());
     Ok(User {
@@ -65,12 +62,15 @@ impl Paths {
             Some(path) => path,
             None => user()?.home.join("Library/Application Support/Keyferry"),
         };
-        ensure!(base.is_absolute(), "Keyferry-Verzeichnis muss absolut sein");
+        ensure!(
+            base.is_absolute(),
+            "The Keyferry folder must be an absolute path"
+        );
         let socket = base.join("daemon.sock");
         let address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
         ensure!(
             socket.as_os_str().as_bytes().len() < address.sun_path.len(),
-            "Pfad für daemon.sock ist zu lang (maximal {} Bytes)",
+            "The path of daemon.sock is too long (at most {} bytes)",
             address.sun_path.len() - 1
         );
         Ok(Self {
@@ -93,7 +93,7 @@ impl Paths {
             Ok(()) => (),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
             Err(error) => {
-                return Err(error).context("Keyferry-Verzeichnis konnte nicht erstellt werden");
+                return Err(error).context("Could not create the Keyferry folder");
             }
         }
         let metadata = fs::symlink_metadata(&self.base)?;
@@ -101,7 +101,7 @@ impl Paths {
             metadata.is_dir()
                 && metadata.uid() == unsafe { libc::geteuid() }
                 && metadata.mode() & 0o777 == 0o700,
-            "Unsicheres Keyferry-Verzeichnis (erwartet: eigener Ordner mit Modus 0700)"
+            "The Keyferry folder is not safe (expected: your own folder with mode 0700)"
         );
         let file = OpenOptions::new()
             .write(true)
@@ -119,7 +119,7 @@ impl Paths {
         );
         ensure!(
             unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
-            "Daemon-Sperre konnte nicht belegt werden"
+            "Could not take the daemon lock"
         );
         Ok(file)
     }

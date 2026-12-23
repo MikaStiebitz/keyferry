@@ -115,7 +115,7 @@ pub fn serve(paths: Paths) -> Result<()> {
         Ok(metadata) => {
             ensure!(
                 metadata.file_type().is_socket() && metadata.uid() == unsafe { libc::geteuid() },
-                "Vorhandener Socket-Pfad ist unsicher"
+                "The existing socket path is not safe"
             );
             fs::remove_file(socket)?;
         }
@@ -123,7 +123,7 @@ pub fn serve(paths: Paths) -> Result<()> {
         Err(error) => return Err(error.into()),
     }
     let listener = UnixListener::bind(socket)
-        .map_err(|error| anyhow!("Daemon-Socket konnte nicht geöffnet werden ({error})"))?;
+        .map_err(|error| anyhow!("Could not open the daemon socket ({error})"))?;
     let _socket = SocketPath(socket);
     fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
@@ -228,7 +228,7 @@ impl Daemon {
         self.refresh(&mut state)?;
         ensure!(
             state.open.is_none(),
-            "Es ist bereits eine Token-Anfrage offen"
+            "Another token request is already open"
         );
         {
             let vault = self.vault.lock().unwrap();
@@ -238,7 +238,7 @@ impl Daemon {
                     .secrets()
                     .iter()
                     .any(|entry| entry.metadata.name == token.name),
-                "Secret-Name bereits vergeben"
+                "This secret name is already taken"
             );
         }
         let id = random_id()?;
@@ -262,10 +262,7 @@ impl Daemon {
     }
 
     fn wait_request(&self, id: &str, timeout: u64) -> Result<Vec<u8>> {
-        ensure!(
-            timeout <= 50,
-            "Wartezeit darf höchstens 50 Sekunden betragen"
-        );
+        ensure!(timeout <= 50, "The wait may be at most 50 seconds");
         let deadline = Instant::now() + Duration::from_secs(timeout);
         let mut state = self.capture.lock().unwrap();
         loop {
@@ -275,7 +272,7 @@ impl Daemon {
             }
             ensure!(
                 state.open.as_ref().is_some_and(|open| open.id == id),
-                "Unbekannte Token-Anfrage"
+                "Unknown token request"
             );
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() || process::stopping() {
@@ -290,7 +287,7 @@ impl Daemon {
         self.refresh(&mut state)?;
         ensure!(
             state.open.as_ref().is_some_and(|open| open.id == id),
-            "Token-Anfrage ist nicht offen"
+            "The token request is not open"
         );
         self.finish_capture(&mut state, CaptureStatus::Cancelled);
         state.chrome.close();
@@ -308,7 +305,7 @@ impl Daemon {
             parent.is_some()
                 && state.chrome.live_pid()? == parent
                 && self.auth.check(stream)? == pid,
-            "Token-Empfang ist nur über das gestartete Chrome zulässig"
+            "Tokens are only accepted from the Chrome that Keyferry started"
         );
         Ok(())
     }
@@ -342,8 +339,8 @@ impl Daemon {
             .open
             .as_ref()
             .filter(|open| open.id == id)
-            .ok_or_else(|| anyhow!("Token-Anfrage ist nicht offen"))?;
-        ensure!(valid_value(value.expose()), "Ungültiges GitHub-Tokenformat");
+            .ok_or_else(|| anyhow!("The token request is not open"))?;
+        ensure!(valid_value(value.expose()), "Invalid GitHub token format");
         let now = now();
         let secret = Secret {
             metadata: SecretMetadata {
@@ -367,7 +364,7 @@ impl Daemon {
             .lock()
             .unwrap()
             .insert(secret)
-            .map_err(|_| anyhow!("Token konnte nicht im Tresor gespeichert werden"))?;
+            .map_err(|_| anyhow!("Could not store the token in the vault"))?;
         state.close_at = Some(Instant::now() + CLOSE_DELAY);
         self.finish_capture(&mut state, CaptureStatus::Stored);
         Ok(status_response(CaptureStatus::Stored))
@@ -389,8 +386,11 @@ impl Daemon {
         } else {
             Some(self.approval_gate.lock().unwrap())
         };
-        ensure!(!process::stopping(), "Daemon wird beendet");
-        ensure!(!process::hung_up(stream.as_raw_fd()), "Anfrage beendet");
+        ensure!(!process::stopping(), "The daemon is shutting down");
+        ensure!(
+            !process::hung_up(stream.as_raw_fd()),
+            "The request has ended"
+        );
         let (stored, mut approval, reason, names, audit_program, approval_redactor) = {
             let vault = self.vault.lock().unwrap();
             let selected = prepared.select(&vault)?;
@@ -400,7 +400,7 @@ impl Daemon {
                 .approvals()
                 .iter()
                 .any(|stored| stored.key == approval.key);
-            ensure!(gate.is_some() || !needs_prompt, "Freigabe wurde gelöscht");
+            ensure!(gate.is_some() || !needs_prompt, "The approval was revoked");
             let names = selected
                 .iter()
                 .map(|(_, secret)| secret.metadata.name.clone())
@@ -428,7 +428,7 @@ impl Daemon {
             && self.approver.approve_run(&reason, &approval_redactor) != ApprovalResult::Granted
         {
             audit(Event::ApprovalDenied, None)?;
-            return Err(anyhow!("Freigabe abgelehnt"));
+            return Err(anyhow!("Approval denied"));
         }
         drop(approval_redactor);
         // Outside of every lock: the password manager may ask the user first.
@@ -437,8 +437,11 @@ impl Daemon {
             .map(|(_, secret)| Ok((Arc::clone(secret), self.live(secret)?)))
             .collect::<Result<Vec<_>>>()?;
         let _running = self.running.read().unwrap();
-        ensure!(!process::stopping(), "Daemon wird beendet");
-        ensure!(!process::hung_up(stream.as_raw_fd()), "Anfrage beendet");
+        ensure!(!process::stopping(), "The daemon is shutting down");
+        ensure!(
+            !process::hung_up(stream.as_raw_fd()),
+            "The request has ended"
+        );
         let (running, redactor) = {
             let mut vault = self.vault.lock().unwrap();
             let mut selected = prepared.select(&vault)?;
@@ -447,7 +450,7 @@ impl Daemon {
                     .iter()
                     .map(|(_, secret)| &secret.metadata.id)
                     .eq(&approval.secret_ids),
-                "Secret-Zuordnung wurde geändert"
+                "The secret assignment has changed"
             );
             if needs_prompt {
                 audit(Event::ApprovalGranted, None)?;
@@ -459,7 +462,7 @@ impl Daemon {
                         .approvals()
                         .iter()
                         .any(|stored| stored.key == approval.key),
-                    "Freigabe wurde gelöscht"
+                    "The approval was revoked"
                 );
             }
             for (_, secret) in &mut selected {
@@ -467,7 +470,7 @@ impl Daemon {
                     .iter()
                     .find(|(stored, _)| Arc::ptr_eq(stored, secret))
                     .map(|(_, live)| Arc::clone(live))
-                    .ok_or_else(|| anyhow!("Secret wurde geändert"))?;
+                    .ok_or_else(|| anyhow!("The secret has changed"))?;
             }
             let known = vault
                 .secrets()
@@ -488,7 +491,7 @@ impl Daemon {
     }
 
     fn find(&self, name: &str) -> Result<Arc<Secret>> {
-        ensure!(valid_name(name), "Ungültiger Secret-Verweis");
+        ensure!(valid_name(name), "Invalid secret reference");
         let vault = self.vault.lock().unwrap();
         vault.ensure_available()?;
         vault
@@ -496,15 +499,15 @@ impl Daemon {
             .iter()
             .find(|secret| secret.metadata.name == name)
             .cloned()
-            .ok_or_else(|| anyhow!("Unbekanntes Secret „{name}“"))
+            .ok_or_else(|| anyhow!("Unknown secret “{name}”"))
     }
 
     fn confirm(&self, name: &str, action: &str) -> Result<()> {
-        let reason = format!("das Secret {} {action}", quote(name));
+        let reason = action.replace("{}", &quote(name));
         let _gate = self.approval_gate.lock().unwrap();
         if self.approver.approve(&reason) != ApprovalResult::Granted {
             self.audit.named(Event::ApprovalDenied, name)?;
-            return Err(anyhow!("Freigabe abgelehnt"));
+            return Err(anyhow!("Approval denied"));
         }
         self.audit.named(Event::ApprovalGranted, name)
     }
@@ -518,8 +521,8 @@ impl Daemon {
         project: Option<String>,
         environment: Option<Environment>,
     ) -> Result<Vec<u8>> {
-        ensure!(valid_name(&name), "Ungültiger Secret-Name");
-        ensure!(valid_note(&note), "Ungültige Notiz");
+        ensure!(valid_name(&name), "Invalid secret name");
+        ensure!(valid_note(&note), "Invalid note");
         let project = clean_project(project)?;
         let (value, provider, source) = self.accept(value)?;
         let created_at = now();
@@ -551,7 +554,7 @@ impl Daemon {
         metadata.expires_at = expiry(now(), days)?;
         metadata.provider = provider.into();
         metadata.source = source;
-        self.confirm(name, "durch einen neuen Wert ersetzen")?;
+        self.confirm(name, "replace the secret {} with a new value")?;
         self.vault
             .lock()
             .unwrap()
@@ -567,7 +570,7 @@ impl Daemon {
         project: Option<String>,
         environment: Option<Environment>,
     ) -> Result<Vec<u8>> {
-        ensure!(valid_note(&note), "Ungültige Notiz");
+        ensure!(valid_note(&note), "Invalid note");
         let project = clean_project(project)?;
         let found = self.find(name)?;
         let mut metadata = found.metadata.clone();
@@ -609,16 +612,16 @@ impl Daemon {
 
     fn copy(&self, name: &str) -> Result<Vec<u8>> {
         let id = self.find(name)?.metadata.id.clone();
-        self.confirm(name, "in die Zwischenablage kopieren")?;
+        self.confirm(name, "copy the secret {} to the clipboard")?;
         let secret = self.find(name)?;
-        ensure!(secret.metadata.id == id, "Secret wurde geändert");
+        ensure!(secret.metadata.id == id, "The secret has changed");
         let secret = self.live(&secret)?;
         ensure!(
             self.clipboard
                 .lock()
                 .unwrap()
                 .copy(secret.value.expose(), clipboard::LIFETIME),
-            "Zwischenablage ist nicht verfügbar"
+            "The clipboard is not available"
         );
         self.audit.log_named(Event::Copied, name);
         Ok(protocol::encode_response(&Response::Copied {
@@ -628,7 +631,7 @@ impl Daemon {
 
     fn remove(&self, name: &str) -> Result<Vec<u8>> {
         let id = self.find(name)?.metadata.id.clone();
-        self.confirm(name, "aus dem Tresor entfernen")?;
+        self.confirm(name, "remove the secret {} from the vault")?;
         self.vault.lock().unwrap().remove(&id)?;
         self.audit.log_named(Event::Removed, name);
         Ok(ok_response())
@@ -638,7 +641,7 @@ impl Daemon {
     fn seed(&self, name: String, value: SecretValue) -> Result<Vec<u8>> {
         ensure!(
             valid_name(&name) && !value.expose().is_empty() && !value.expose().contains('\0'),
-            "Ungültiges Test-Secret"
+            "Invalid test secret"
         );
         let now = OffsetDateTime::now_utc();
         let secret = Secret {
@@ -766,11 +769,11 @@ fn checked(value: SecretValue) -> Result<(SecretValue, &'static str)> {
     let text = value.expose().trim();
     ensure!(
         (VALUE_MIN..=VALUE_MAX).contains(&text.len()),
-        "Der Wert muss zwischen {VALUE_MIN} Zeichen und 64 KiB lang sein"
+        "The value must be between {VALUE_MIN} characters and 64 KiB long"
     );
     ensure!(
         !text.contains('\0'),
-        "Der Wert enthält ein ungültiges Zeichen"
+        "The value contains an invalid character"
     );
     let provider = detect::identify(text).unwrap_or("other");
     let mut clean = Zeroizing::new(String::with_capacity(text.len() + 1));
@@ -785,7 +788,7 @@ fn checked(value: SecretValue) -> Result<(SecretValue, &'static str)> {
 fn expiry(from: OffsetDateTime, days: Option<u16>) -> Result<Option<OffsetDateTime>> {
     ensure!(
         days.is_none_or(|days| (1..=3660).contains(&days)),
-        "Ungültige Laufzeit"
+        "Invalid lifetime"
     );
     Ok(days.map(|days| from + time::Duration::days(days.into())))
 }

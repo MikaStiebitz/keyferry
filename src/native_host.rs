@@ -55,11 +55,11 @@ fn read(input: &mut impl Read) -> Result<Message> {
     let mut header = [0; 4];
     input.read_exact(&mut header)?;
     let length = u32::from_ne_bytes(header) as usize;
-    ensure!(length <= MESSAGE_LIMIT, "Nachricht ist zu groß");
+    ensure!(length <= MESSAGE_LIMIT, "The message is too large");
     let mut body = Zeroizing::new(vec![0; length]);
     input.read_exact(&mut body)?;
     // serde's own message could quote the input.
-    serde_json::from_slice(&body).map_err(|_| anyhow!("Ungültige Nachricht"))
+    serde_json::from_slice(&body).map_err(|_| anyhow!("Invalid message"))
 }
 
 fn forward(message: Message) -> Result<Value> {
@@ -119,7 +119,7 @@ mod tests {
             br#"{"type":"capture","value":"hush"}"#,
         ] {
             let error = read(&mut &frame(body)[..]).err().unwrap().to_string();
-            assert_eq!(error, "Ungültige Nachricht");
+            assert_eq!(error, "Invalid message");
         }
         let huge = ((MESSAGE_LIMIT + 1) as u32).to_ne_bytes();
         assert!(read(&mut &huge[..]).is_err());

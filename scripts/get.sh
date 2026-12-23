@@ -4,15 +4,15 @@ set -euo pipefail
 
 main() {
   fail() { echo "✗ $*" >&2; exit 1; }
-  [[ "$(uname -sm)" == "Darwin @ARCH@" ]] || fail "Dieses Paket ist für Macs mit @ARCH@."
-  [[ "$(sw_vers -productVersion | cut -d . -f 1)" -ge 26 ]] || fail "Keyferry braucht macOS 26."
-  [[ -d "/Applications/Google Chrome.app" ]] || fail "Google Chrome fehlt in /Applications."
+  [[ "$(uname -sm)" == "Darwin @ARCH@" ]] || fail "This package is for Macs with @ARCH@."
+  [[ "$(sw_vers -productVersion | cut -d . -f 1)" -ge 26 ]] || fail "Keyferry needs macOS 26."
+  [[ -d "/Applications/Google Chrome.app" ]] || fail "Google Chrome is missing in /Applications."
 
   folder="$(mktemp -d)"
   trap 'rm -rf "$folder"' EXIT
-  echo "Lade Keyferry …"
+  echo "Downloading Keyferry …"
   curl -fsSL "@ADDRESS@/@NAME@" -o "$folder/package.tar.gz"
-  echo "@SUM@  $folder/package.tar.gz" | shasum -a 256 -c --quiet - || fail "Das Paket ist beschädigt."
+  echo "@SUM@  $folder/package.tar.gz" | shasum -a 256 -c --quiet - || fail "The package is damaged."
   mkdir "$folder/keyferry"
   tar -xzf "$folder/package.tar.gz" -C "$folder/keyferry"
   "$folder/keyferry/keyferry" setup --from "$folder/keyferry" --allow-adhoc "$@"

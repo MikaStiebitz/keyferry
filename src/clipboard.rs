@@ -75,15 +75,15 @@ mod tests {
     #[test]
     fn clears_only_its_own_value() {
         let mut clipboard = Clipboard::default();
-        assert!(clipboard.copy("geheimer-wert", Duration::from_secs(60)));
-        assert_eq!(content().as_deref(), Some("geheimer-wert"));
+        assert!(clipboard.copy("hidden-value", Duration::from_secs(60)));
+        assert_eq!(content().as_deref(), Some("hidden-value"));
         clipboard.expire(false);
-        assert_eq!(content().as_deref(), Some("geheimer-wert"));
+        assert_eq!(content().as_deref(), Some("hidden-value"));
         clipboard.expire(true);
         assert_eq!(content(), None);
         assert!(!clipboard.active());
 
-        assert!(clipboard.copy("geheimer-wert", Duration::ZERO));
+        assert!(clipboard.copy("hidden-value", Duration::ZERO));
         with_board(|board| {
             board.clearContents();
             board.setString_forType(ns_string!("vom Nutzer"), unsafe { NSPasteboardTypeString });

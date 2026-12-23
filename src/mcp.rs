@@ -146,7 +146,7 @@ impl Keyferry {
                 None => std::env::current_dir()?
                     .into_os_string()
                     .into_string()
-                    .map_err(|_| anyhow!("Arbeitsordner ist kein gültiges UTF-8"))?,
+                    .map_err(|_| anyhow!("The working directory is not valid UTF-8"))?,
             };
             client::request(message(
                 "Run",

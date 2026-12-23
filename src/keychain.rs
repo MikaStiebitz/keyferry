@@ -15,7 +15,7 @@ pub type MasterKey = Zeroizing<[u8; 32]>;
 
 pub fn random<const N: usize>() -> Result<Zeroizing<[u8; N]>> {
     let mut bytes = Zeroizing::new([0; N]);
-    getrandom::fill(bytes.as_mut()).map_err(|_| anyhow!("Zufallsquelle nicht verfügbar"))?;
+    getrandom::fill(bytes.as_mut()).map_err(|_| anyhow!("No source of randomness available"))?;
     Ok(bytes)
 }
 
@@ -31,7 +31,7 @@ fn place(vault: &Path) -> Result<(SecKeychain, String)> {
             .home
             .join("Library/Keychains/login.keychain-db"),
     )
-    .map_err(|error| anyhow!("Anmeldeschlüsselbund nicht verfügbar ({})", error.code()))?;
+    .map_err(|error| anyhow!("The login keychain is not available ({})", error.code()))?;
     Ok((keychain, account))
 }
 
@@ -42,15 +42,12 @@ pub fn delete(vault: &Path) -> Result<()> {
         Ok((_, item)) => item.delete(),
         Err(error) if error.code() == errSecItemNotFound => return Ok(()),
         Err(error) => {
-            return Err(anyhow!(
-                "Schlüsselbund konnte nicht gelesen werden ({})",
-                error.code()
-            ));
+            return Err(anyhow!("Could not read the keychain ({})", error.code()));
         }
     }
     match keychain.find_generic_password(SERVICE, &account) {
         Err(error) if error.code() == errSecItemNotFound => Ok(()),
-        _ => Err(anyhow!("Hauptschlüssel konnte nicht gelöscht werden")),
+        _ => Err(anyhow!("Could not delete the master key")),
     }
 }
 
@@ -58,31 +55,20 @@ pub fn load_or_create(vault: &Path) -> Result<MasterKey> {
     let (keychain, account) = place(vault)?;
     let found = match keychain.find_generic_password(SERVICE, &account) {
         Ok((password, _)) => {
-            ensure!(
-                password.len() == 32,
-                "Ungültiger Schlüssel im Schlüsselbund"
-            );
+            ensure!(password.len() == 32, "Invalid key in the keychain");
             let mut key = Zeroizing::new([0; 32]);
             key.copy_from_slice(&password);
             Some(key)
         }
         Err(error) if error.code() == errSecItemNotFound => None,
         Err(error) => {
-            return Err(anyhow!(
-                "Schlüsselbund konnte nicht gelesen werden ({})",
-                error.code()
-            ));
+            return Err(anyhow!("Could not read the keychain ({})", error.code()));
         }
     };
     initialize(vault, found, |key| {
         keychain
             .add_generic_password(SERVICE, &account, key)
-            .map_err(|error| {
-                anyhow!(
-                    "Schlüssel konnte nicht gespeichert werden ({})",
-                    error.code()
-                )
-            })
+            .map_err(|error| anyhow!("Could not save the key ({})", error.code()))
     })
 }
 
@@ -97,7 +83,7 @@ fn initialize(
     match vault.symlink_metadata() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => (),
         Err(error) => return Err(error.into()),
-        Ok(_) => return Err(anyhow!("Tresor vorhanden, Hauptschlüssel fehlt")),
+        Ok(_) => return Err(anyhow!("The vault exists, but its master key is missing")),
     }
     let key = random::<32>()?;
     save(key.as_ref())?;

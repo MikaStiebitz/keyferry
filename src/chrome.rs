@@ -108,15 +108,15 @@ impl Session {
         let extension = paths
             .extension
             .canonicalize()
-            .map_err(|_| anyhow!("Chrome-Erweiterung fehlt"))?;
+            .map_err(|_| anyhow!("The Chrome extension is missing"))?;
         ensure!(
             extension == paths.base.canonicalize()?.join("extension") && extension.is_dir(),
-            "Ungültiger Erweiterungspfad"
+            "Invalid extension path"
         );
         match DirBuilder::new().mode(0o700).create(&paths.chrome_profile) {
             Ok(()) => (),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-            Err(_) => return Err(anyhow!("Chrome-Profil konnte nicht erstellt werden")),
+            Err(_) => return Err(anyhow!("Could not create the Chrome profile")),
         }
         let profile = paths.chrome_profile.symlink_metadata()?;
         ensure!(
@@ -128,10 +128,10 @@ impl Session {
         let profile = paths
             .chrome_profile
             .to_str()
-            .ok_or_else(|| anyhow!("Ungültiger Chrome-Profilpfad"))?;
+            .ok_or_else(|| anyhow!("Invalid Chrome profile path"))?;
         let extension = extension
             .to_str()
-            .ok_or_else(|| anyhow!("Ungültiger Erweiterungspfad"))?;
+            .ok_or_else(|| anyhow!("Invalid extension path"))?;
         let program = Path::new(EXECUTABLE);
         let mut argv = vec![
             c_string(EXECUTABLE)?,
@@ -149,7 +149,7 @@ impl Session {
         #[cfg(feature = "testing")]
         if let Some(extra) = std::env::var_os("KEYFERRY_TEST_CHROME_ARGS") {
             let extra: Vec<String> = serde_json::from_slice(extra.as_os_str().as_bytes())
-                .map_err(|_| anyhow!("Ungültige Chrome-Testargumente"))?;
+                .map_err(|_| anyhow!("Invalid Chrome test arguments"))?;
             for argument in extra {
                 argv.push(c_string(&argument)?);
             }
@@ -202,12 +202,15 @@ impl Session {
         )?;
         ensure!(
             loaded["id"].as_str().is_some_and(|id| !id.is_empty()),
-            "Chrome-Erweiterung wurde nicht geladen"
+            "The Chrome extension was not loaded"
         );
         let deadline = Instant::now() + REPLY_TIMEOUT;
         let blank = loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            ensure!(!remaining.is_zero(), "Leere Chrome-Startseite fehlt");
+            ensure!(
+                !remaining.is_zero(),
+                "The empty Chrome start page is missing"
+            );
             let tabs = session.call(
                 "Target.getTargets",
                 json!({"filter":[{"type":"page"}]}),
@@ -229,7 +232,7 @@ impl Session {
         )?;
         ensure!(
             closed["success"] == true,
-            "Leere Chrome-Startseite konnte nicht geschlossen werden"
+            "Could not close the empty Chrome start page"
         );
         Ok(session)
     }
@@ -242,7 +245,7 @@ impl Session {
         )?;
         ensure!(
             result["targetId"].as_str().is_some_and(|id| !id.is_empty()),
-            "Chrome-Tab konnte nicht geöffnet werden"
+            "Could not open a Chrome tab"
         );
         Ok(())
     }
@@ -252,66 +255,60 @@ impl Session {
         let id = self.next_id;
         let mut message =
             serde_json::to_vec(&json!({"id": id, "method": method, "params": params}))
-                .map_err(|_| anyhow!("Chrome-Nachricht konnte nicht erstellt werden"))?;
+                .map_err(|_| anyhow!("Could not create the message for Chrome"))?;
         message.push(0);
         let deadline = Instant::now() + timeout;
         let mut pending = message.as_slice();
         while !pending.is_empty() {
             ensure!(
                 method == "Browser.close" || !process::stopping(),
-                "Daemon wird beendet"
+                "The daemon is shutting down"
             );
-            ensure!(
-                Instant::now() < deadline,
-                "Chrome hat das Zeitlimit überschritten"
-            );
+            ensure!(Instant::now() < deadline, "Chrome took too long");
             match self.commands.write(pending) {
-                Ok(0) => return Err(anyhow!("Chrome-Verbindung wurde geschlossen")),
+                Ok(0) => return Err(anyhow!("The connection to Chrome was closed")),
                 Ok(count) => pending = &pending[count..],
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     wait(&self.commands, libc::POLLOUT, deadline)?
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => return Err(anyhow!("Chrome-Nachricht konnte nicht gesendet werden")),
+                Err(_) => return Err(anyhow!("Could not send the message to Chrome")),
             }
         }
         let mut frame = Vec::new();
         loop {
             ensure!(
                 method == "Browser.close" || !process::stopping(),
-                "Daemon wird beendet"
+                "The daemon is shutting down"
             );
-            ensure!(
-                Instant::now() < deadline,
-                "Chrome hat das Zeitlimit überschritten"
-            );
+            ensure!(Instant::now() < deadline, "Chrome took too long");
             let chunk = match self.replies.fill_buf() {
-                Ok([]) => return Err(anyhow!("Chrome-Verbindung wurde geschlossen")),
+                Ok([]) => return Err(anyhow!("The connection to Chrome was closed")),
                 Ok(chunk) => chunk,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     wait(self.replies.get_ref(), libc::POLLIN, deadline)?;
                     continue;
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => return Err(anyhow!("Chrome-Antwort konnte nicht gelesen werden")),
+                Err(_) => return Err(anyhow!("Could not read the reply from Chrome")),
             };
             let delimiter = chunk.iter().position(|byte| *byte == 0);
             let take = delimiter.unwrap_or(chunk.len());
             ensure!(
                 frame.len() + take <= MESSAGE_LIMIT,
-                "Chrome-Antwort ist zu groß"
+                "The reply from Chrome is too large"
             );
             frame.extend_from_slice(&chunk[..take]);
             self.replies
                 .consume(take + usize::from(delimiter.is_some()));
             if delimiter.is_some() {
                 let response: Value = serde_json::from_slice(&frame)
-                    .map_err(|_| anyhow!("Ungültige Chrome-Antwort"))?;
+                    .map_err(|_| anyhow!("Invalid reply from Chrome"))?;
                 if response["id"].as_u64() == Some(id) {
                     return response
                         .get("result")
                         .cloned()
-                        .ok_or_else(|| anyhow!("Chrome hat den Befehl abgelehnt"));
+                        .ok_or_else(|| anyhow!("Chrome rejected the command"));
                 }
                 frame.clear();
             }
@@ -321,7 +318,7 @@ impl Session {
 
 fn wait(file: &File, event: libc::c_short, deadline: Instant) -> Result<()> {
     let timeout = deadline.saturating_duration_since(Instant::now());
-    ensure!(!timeout.is_zero(), "Chrome hat das Zeitlimit überschritten");
+    ensure!(!timeout.is_zero(), "Chrome took too long");
     process::poll(
         file.as_raw_fd(),
         event,

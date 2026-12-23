@@ -35,7 +35,7 @@ pub struct TokenRequest {
 
 impl TokenRequest {
     pub fn url(&self) -> Result<Url> {
-        ensure!(valid_name(&self.name), "Ungültiger Secret-Name");
+        ensure!(valid_name(&self.name), "Invalid secret name");
         ensure!(
             !self.permissions.is_empty()
                 && self.permissions.iter().all(|(key, value)| {
@@ -46,21 +46,18 @@ impl TokenRequest {
                         )
                         && matches!(value.as_str(), "read" | "write" | "admin")
                 }),
-            "Ungültige GitHub-Berechtigungen"
+            "Invalid GitHub permissions"
         );
         ensure!(
             (1..=366).contains(&self.expires_in_days),
-            "GitHub-Laufzeit muss zwischen 1 und 366 Tagen liegen"
+            "The GitHub lifetime must be between 1 and 366 days"
         );
-        ensure!(
-            valid_note(&self.description),
-            "Ungültige GitHub-Beschreibung"
-        );
+        ensure!(valid_note(&self.description), "Invalid GitHub description");
         ensure!(
             self.resource_owner
                 .as_ref()
                 .is_none_or(|owner| OWNER.is_match(owner)),
-            "Ungültiger GitHub-Besitzer"
+            "Invalid GitHub owner"
         );
 
         let mut url = Url::parse("https://github.com/settings/personal-access-tokens/new")?;
@@ -97,7 +94,7 @@ pub fn clean_project(project: Option<String>) -> Result<Option<String>> {
         project
             .as_ref()
             .is_none_or(|text| text.chars().count() <= 40 && valid_note(text)),
-        "Ungültiger Projektname"
+        "Invalid project name"
     );
     Ok(project)
 }

@@ -34,7 +34,7 @@ struct VaultView: View {
             }
         }
         .alert(
-            "Das hat nicht geklappt",
+            "That did not work",
             isPresented: Binding(get: { model.failure != nil }, set: { if !$0 { model.failure = nil } })
         ) {
             Button("OK") {}
@@ -53,19 +53,19 @@ struct VaultView: View {
                         rows(groups[project] ?? [])
                     } header: {
                         heading(project).contextMenu {
-                            Button("Projekt umbenennen …") { renaming = project }
+                            Button("Rename Project …") { renaming = project }
                         }
                     }
                 }
                 if let rest = groups[nil] {
-                    if model.projects.isEmpty { rows(rest) } else { Section { rows(rest) } header: { heading("Ohne Projekt") } }
+                    if model.projects.isEmpty { rows(rest) } else { Section { rows(rest) } header: { heading("No Project") } }
                 }
             }
             .listStyle(.sidebar)
             .onChange(of: model.pane) { reveal() }
             .scrollContentBackground(.hidden)
             .modifier(ProjectPrompt(
-                title: "Projekt umbenennen",
+                title: "Rename Project",
                 shown: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
                 start: renaming ?? ""
             ) { [renaming] name in
@@ -76,12 +76,12 @@ struct VaultView: View {
                     ContentUnavailableView.search(text: model.search)
                 }
             }
-            .searchable(text: $model.search, placement: .sidebar, prompt: "Suchen")
+            .safeAreaInset(edge: .top, spacing: 8) { SearchField(text: $model.search) }
             .navigationSplitViewColumnWidth(min: 230, ideal: 270, max: 340)
             .toolbar {
                 ToolbarItem {
-                    Button("Neues Secret", systemImage: "plus") { model.pane = .new }
-                        .help("Neues Secret anlegen (⌘N)")
+                    Button("New Secret", systemImage: "plus") { model.pane = .new }
+                        .help("Add a new secret (⌘N)")
                 }
             }
         } detail: {
@@ -162,14 +162,14 @@ private struct ShelfRow: View {
                     Text(shelf.kind.brand).fontWeight(.medium).foregroundStyle(Color.primary).lineLimit(1)
                     HStack(spacing: 5) {
                         ForEach(places, id: \.self) { PlaceDot(environment: $0) }
-                        Text("\(shelf.secrets.count) Keys").padding(.leading, places.isEmpty ? 0 : 2)
+                        Text("\(shelf.secrets.count) keys").padding(.leading, places.isEmpty ? 0 : 2)
                     }
                     .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
                 if shelf.secrets.contains(where: \.expiresSoon), !open {
                     Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.secondary)
-                        .help("Ein Key läuft bald ab")
+                        .help("A key expires soon")
                 }
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -181,8 +181,8 @@ private struct ShelfRow: View {
         .buttonStyle(.plain)
         .listRowBackground(
             RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(current && !open ? 0.08 : 0)).padding(.horizontal, 10))
-        .accessibilityLabel("\(shelf.kind.brand), \(shelf.secrets.count) Keys")
-        .accessibilityValue(open ? "aufgeklappt" : "zugeklappt")
+        .accessibilityLabel("\(shelf.kind.brand), \(shelf.secrets.count) keys")
+        .accessibilityValue(open ? "expanded" : "collapsed")
     }
 
     private var places: [Place] { Place.allCases.filter { place in shelf.secrets.contains { $0.environment == place } } }
@@ -221,11 +221,11 @@ private struct SecretRow: View {
         .padding(.vertical, inShelf ? 2 : 5)
         .accessibilityElement(children: .combine)
         .contextMenu {
-            Button("Kopieren") { Task { await model.copy(secret) } }
-            Menu("Projekt") { ProjectChoices(secret: secret) { naming = true } }
-            Menu("Umgebung") { PlaceChoices(secret: secret) }
+            Button("Copy") { Task { await model.copy(secret) } }
+            Menu("Project") { ProjectChoices(secret: secret) { naming = true } }
+            Menu("Environment") { PlaceChoices(secret: secret) }
         }
-        .modifier(ProjectPrompt(title: "Neues Projekt", shown: $naming) { name in
+        .modifier(ProjectPrompt(title: "New Project", shown: $naming) { name in
             await model.update(secret, project: name)
         })
     }
@@ -235,18 +235,48 @@ private struct SecretRow: View {
     }
 }
 
+/// The system draws its own search field in the colors of the system, even when the user picked another mode.
+private struct SearchField: View {
+    @Binding var text: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField("Search", text: $text, prompt: Text("Search"))
+                .textFieldStyle(.plain).focused($focused)
+                .onExitCommand {
+                    text = ""
+                    focused = false
+                }
+            if !text.isEmpty {
+                Button("Clear Search", systemImage: "xmark.circle.fill") { text = "" }
+                    .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 30)
+        .background(.primary.opacity(0.08), in: .capsule)
+        .overlay { if focused { Capsule().strokeBorder(Color.accent, lineWidth: 2) } }
+        .background {
+            Button("Search") { focused = true }.keyboardShortcut("f").opacity(0).accessibilityHidden(true)
+        }
+        .padding(.horizontal, 10)
+    }
+}
+
 private struct EmptyVault: View {
     @Environment(VaultModel.self) private var model
     @State private var copied = false
     private let prompt =
-        "Hol dir über Keyferry einen GitHub-Token mit Leserechten auf Inhalte und liste damit meine Repositories auf."
+        "Use Keyferry to get a GitHub token with read access to contents, then list my repositories."
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             AppIcon()
             VStack(alignment: .leading, spacing: 6) {
-                Text("Dein Tresor ist leer").font(.system(size: 26, weight: .semibold, design: .rounded))
-                Text("Lass deinen Agenten den ersten Token holen. Sag ihm zum Beispiel:")
+                Text("Your vault is empty").font(.system(size: 26, weight: .semibold, design: .rounded))
+                Text("Let your agent get the first token. Tell it, for example:")
                     .foregroundStyle(.secondary)
             }
             Text(prompt)
@@ -255,13 +285,13 @@ private struct EmptyVault: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .pane()
             HStack(spacing: 12) {
-                Button(copied ? "Kopiert" : "Satz kopieren") {
+                Button(copied ? "Copied" : "Copy Prompt") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(prompt, forType: .string)
                     copied = true
                 }
                 .buttonStyle(.glassProminent).tint(.accentFill)
-                Button("Selbst eines anlegen") { model.pane = .new }.buttonStyle(QuietButtonStyle())
+                Button("Add One Yourself") { model.pane = .new }.buttonStyle(QuietButtonStyle())
             }
             .controlSize(.large)
         }
@@ -290,17 +320,17 @@ private struct OfflineView: View {
         VStack(spacing: 14) {
             AppIcon()
             if installed {
-                Text(reason == nil ? "Keyferry läuft nicht" : "Der Tresor lässt sich nicht öffnen")
+                Text(reason == nil ? "Keyferry is not running" : "The vault cannot be opened")
                     .font(.title2.weight(.semibold))
-                Text(reason ?? "Der Tresor öffnet sich, sobald der Hintergrunddienst läuft.")
+                Text(reason ?? "The vault opens as soon as the background service is running.")
                     .foregroundStyle(.secondary)
-                Button(reason == nil ? "Starten" : "Neu starten") { Task { await model.startDaemon() } }
+                Button(reason == nil ? "Start" : "Restart") { Task { await model.startDaemon() } }
                     .buttonStyle(.glassProminent).tint(.accentFill).controlSize(.large)
-                Text("Hilft das nicht, führe im Terminal `keyferry doctor` aus.")
+                Text("If that does not help, run `keyferry doctor` in Terminal.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
-                Text("Keyferry ist nicht installiert").font(.title2.weight(.semibold))
-                Text("Führe die Installation noch einmal aus.")
+                Text("Keyferry is not installed").font(.title2.weight(.semibold))
+                Text("Run the installation again.")
                     .foregroundStyle(.secondary)
             }
         }

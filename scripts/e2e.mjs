@@ -42,7 +42,7 @@ const PAGE_SCRIPT = `
   const panelShown = () => [...document.documentElement.children].some((n) => n.tagName === 'DIV');
 `;
 const markup = (token) => `
-  <p>Tokens beginnen mit github_pat_ und werden nur einmal gezeigt.</p>
+  <p>Tokens start with github_pat_ and are shown only once.</p>
   <div><code id="t">${token}</code><button>Copy</button></div>
   <input readonly value="${token}">
   <clipboard-copy value="${token}" aria-label="Copy token"></clipboard-copy>
@@ -150,7 +150,7 @@ async function startStack(kind, tls, source) {
   daemon.stdout.on('data', (d) => { daemonLog += d; });
   daemon.stderr.on('data', (d) => { daemonLog += d; });
   children.push(daemon);
-  await until('Daemon-Socket', () => fs.existsSync(path.join(base, 'daemon.sock')));
+  await until('daemon socket', () => fs.existsSync(path.join(base, 'daemon.sock')));
 
   const mcp = spawn(binary, ['mcp'], { env, cwd: base, stdio: ['pipe', 'pipe', 'pipe'] });
   children.push(mcp);
@@ -192,14 +192,14 @@ function findLeaks(stack, scenario) {
   ]);
   const hits = [];
   const scan = (name, data) => { if (needles.some((needle) => data.includes(needle))) hits.push(name); };
-  scan('MCP-Transkript/Daemon-Ausgabe', Buffer.from(stack.logs()));
+  scan('MCP transcript/daemon output', Buffer.from(stack.logs()));
   let files = 0;
   for (const entry of fs.readdirSync(stack.base, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile()) continue;
     const file = path.join(entry.parentPath, entry.name);
     try { scan(path.relative(stack.base, file), fs.readFileSync(file)); files += 1; } catch (e) { if (e.code !== 'ENOENT') throw e; }
   }
-  check(scenario, `kein Token im Klartext (${files} Dateien, Transkript, Logs)${hits.length ? `: ${hits.join(', ')}` : ''}`, hits.length === 0);
+  check(scenario, `no token in plain text (${files} files, transcript, logs)${hits.length ? `: ${hits.join(', ')}` : ''}`, hits.length === 0);
 }
 const clean = (stack, step) => {
   const dom = stack.state.reports[step];
@@ -210,16 +210,16 @@ const clean = (stack, step) => {
 
 async function captured(kind, stack) {
   const { request_id: id, status } = await request(stack, 'e2e-token');
-  check(kind, 'Anfrage läuft', status === 'pending');
-  const listed = await until('Token gespeichert', async () => {
+  check(kind, 'request is open', status === 'pending');
+  const listed = await until('token stored', async () => {
     const reply = await waitFor(stack, id);
     return reply.request?.status !== 'pending' && reply;
   }, 20_000);
-  check(kind, 'Token gespeichert', listed.request.status === 'stored' && listed.secrets.length === 1 && listed.secrets[0].name === 'e2e-token');
+  check(kind, 'token stored', listed.request.status === 'stored' && listed.secrets.length === 1 && listed.secrets[0].name === 'e2e-token');
   stack.state.stored = true;
 
   const url = new URL(stack.state.urls[0], 'https://github.com');
-  check(kind, 'Formular richtig vorausgefüllt', Object.entries({
+  check(kind, 'form filled in correctly', Object.entries({
     name: 'e2e-token', contents: 'read', pull_requests: 'write', expires_in: '7', description: 'E2E & Test',
   }).every(([key, value]) => url.searchParams.get(key) === value));
 
@@ -231,73 +231,73 @@ async function captured(kind, stack) {
     run(['/bin/sh', '-c', 'printf %s "$GH_TOKEN" | /usr/bin/base64']),
     run(['/bin/sh', '-c', 'printf "x-access-token:%s" "$GH_TOKEN" | /usr/bin/base64']),
   ]);
-  check(kind, 'Befehl erhält den echten Wert', digest.exit_code === 0 && digest.stdout.startsWith(sha256(token)));
-  check(kind, 'Ausgabe geschwärzt', plain.stdout.trim() === '[keyferry:e2e-token]' && [encoded, basic].every((r) => r.stdout.includes('[keyferry:e2e-token]')));
+  check(kind, 'command receives the real value', digest.exit_code === 0 && digest.stdout.startsWith(sha256(token)));
+  check(kind, 'output redacted', plain.stdout.trim() === '[keyferry:e2e-token]' && [encoded, basic].every((r) => r.stdout.includes('[keyferry:e2e-token]')));
 }
 
 const scenarios = {
   async load(stack) {
     await captured('load', stack);
-    await until('zweiter Token', () => stack.state.reports.second);
-    check('load', 'Seite zeigt den Token nie', ['inline', 'load', 'stored'].every((step) => {
+    await until('second token', () => stack.state.reports.second);
+    check('load', 'page never shows the token', ['inline', 'load', 'stored'].every((step) => {
       const dom = stack.state.reports[step];
       return dom !== undefined && !dom.includes(stack.state.tokens[0]);
     }));
-    check('load', 'Hilfetext bleibt unverändert', stack.state.reports.stored.includes('beginnen mit github_pat_ und'));
-    check('load', 'fremder zweiter Token bleibt sichtbar', stack.state.reports.second.includes(stack.state.tokens[1]));
+    check('load', 'help text stays unchanged', stack.state.reports.stored.includes('start with github_pat_ and'));
+    check('load', 'unrelated second token stays visible', stack.state.reports.second.includes(stack.state.tokens[1]));
     const { secrets } = await stack.tool('list_secrets');
-    check('load', 'fremder zweiter Token wird nicht gespeichert', secrets.length === 1);
+    check('load', 'unrelated second token is not stored', secrets.length === 1);
     stack.state.tokens.pop(); // the page itself showed it; only the first one is ours
   },
   async turbo(stack) {
     await captured('turbo', stack);
-    await until('Bericht', () => stack.state.reports.later);
-    check('turbo', 'Seite zeigt den Token nie', clean(stack, 'swap') && clean(stack, 'later'));
+    await until('report', () => stack.state.reports.later);
+    check('turbo', 'page never shows the token', clean(stack, 'swap') && clean(stack, 'later'));
   },
   async refused(stack) {
     const { request_id: id } = await request(stack, 'e2e-token');
-    await until('Formular', () => stack.state.reports.ready);
+    await until('form', () => stack.state.reports.ready);
     fs.chmodSync(stack.base, 0o500); // the vault can no longer be replaced
     stack.state.go = true;
-    await until('Bericht', () => stack.state.reports.later);
-    check('refused', 'Token bleibt bei Speicherfehler verdeckt', clean(stack, 'inline') && clean(stack, 'later'));
+    await until('report', () => stack.state.reports.later);
+    check('refused', 'token stays hidden when saving fails', clean(stack, 'inline') && clean(stack, 'later'));
     fs.chmodSync(stack.base, 0o700);
     const { secrets } = await stack.tool('list_secrets');
     const open = JSON.parse(execFileSync(stack.binary, ['raw-request'], {
       env: stack.env, input: JSON.stringify({ type: 'WaitRequest', request_id: id, timeout_secs: 1 }),
     }));
-    check('refused', 'nichts gespeichert, Anfrage bleibt offen', secrets.length === 0 && open.status === 'pending');
+    check('refused', 'nothing stored, request stays open', secrets.length === 0 && open.status === 'pending');
   },
   async offline(stack) {
     const { request_id: id } = await request(stack, 'e2e-token');
-    await until('Formular', () => stack.state.reports.ready);
+    await until('form', () => stack.state.reports.ready);
     const socket = path.join(stack.base, 'daemon.sock');
     fs.renameSync(socket, `${socket}.off`);
     stack.state.go = true;
-    await until('Bericht', () => stack.state.reports.later);
-    check('offline', 'Token bleibt ohne Daemon verdeckt', clean(stack, 'inline') && clean(stack, 'later'));
+    await until('report', () => stack.state.reports.later);
+    check('offline', 'token stays hidden without the daemon', clean(stack, 'inline') && clean(stack, 'later'));
     fs.renameSync(`${socket}.off`, socket);
-    const { request: ended } = await until('spätes Speichern', async () => {
+    const { request: ended } = await until('late saving', async () => {
       const reply = await waitFor(stack, id);
       return reply.request?.status !== 'pending' && reply;
     });
-    check('offline', 'nächster Versuch speichert den Token', ended.status === 'stored');
+    check('offline', 'next attempt stores the token', ended.status === 'stored');
   },
   async quit(stack) {
     const { request_id: id } = await request(stack, 'e2e-token');
-    await until('Formular', () => stack.state.reports.ready);
+    await until('form', () => stack.state.reports.ready);
     const pids = execFileSync('/usr/bin/pgrep', ['-P', String(stack.daemon.pid)], { encoding: 'utf8' }).trim().split('\n');
     pids.forEach((pid) => process.kill(Number(pid), 'SIGTERM'));
     const { request: ended } = await waitFor(stack, id);
-    check('quit', 'geschlossenes Chrome bricht die Anfrage ab', ended.status === 'cancelled');
+    check('quit', 'quitting Chrome cancels the request', ended.status === 'cancelled');
   },
 };
 
 scenarios.closed = async (stack) => {
   const { request_id: id } = await request(stack, 'e2e-token');
-  await until('Formular', () => stack.state.reports.ready);
+  await until('form', () => stack.state.reports.ready);
   const { request: ended } = await waitFor(stack, id);
-  check('closed', 'geschlossenes Fenster bricht die Anfrage ab', ended.status === 'cancelled');
+  check('closed', 'closing the window cancels the request', ended.status === 'cancelled');
 };
 
 async function runScenario(name, tls, source) {
@@ -310,10 +310,10 @@ async function runScenario(name, tls, source) {
       stack.daemon.kill('SIGTERM');
       await exited;
       execFileSync(stack.binary, ['uninstall', '--delete-data', '--no-launchd'], { env: stack.env, stdio: 'pipe' });
-      check(name, 'Deinstallation löscht Tresor und Programm', !fs.existsSync(path.join(stack.base, 'vault.bin')) && !fs.existsSync(stack.binary));
+      check(name, 'uninstall deletes the vault and the program', !fs.existsSync(path.join(stack.base, 'vault.bin')) && !fs.existsSync(stack.binary));
     }
   } catch (error) {
-    check(name, `abgebrochen: ${error.message.trim().replaceAll('\n', ' | ')}`, false);
+    check(name, `aborted: ${error.message.trim().replaceAll('\n', ' | ')}`, false);
   }
 }
 
@@ -341,5 +341,5 @@ try {
 } finally {
   await cleanup();
 }
-console.log(failures ? `${failures} Prüfung(en) fehlgeschlagen` : 'Alles in Ordnung');
+console.log(failures ? `${failures} check(s) failed` : 'Everything is in order');
 process.exit(failures ? 1 : 0);

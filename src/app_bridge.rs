@@ -81,7 +81,7 @@ pub fn serve() -> Result<()> {
 }
 
 fn answer(request: &RawValue) -> Result<Box<RawValue>> {
-    let invalid = || anyhow!("Ungültige Anfrage");
+    let invalid = || anyhow!("Invalid request");
     let kind: Kind = serde_json::from_str(request.get()).map_err(|_| invalid())?;
     if kind.r#type == "Detect" {
         let Detect { value } = serde_json::from_str(request.get()).map_err(|_| invalid())?;
@@ -92,9 +92,8 @@ fn answer(request: &RawValue) -> Result<Box<RawValue>> {
         };
         return Ok(to_raw_value(&serde_json::json!({"provider": provider}))?);
     }
-    ensure!(ALLOWED.contains(&kind.r#type.as_str()), "Ungültige Anfrage");
+    ensure!(ALLOWED.contains(&kind.r#type.as_str()), "Invalid request");
     let reply = client::exchange(request.get().as_bytes())?;
     client::parse(&reply)?;
-    RawValue::from_string(String::from_utf8(reply.to_vec())?)
-        .map_err(|_| anyhow!("Ungültige Antwort"))
+    RawValue::from_string(String::from_utf8(reply.to_vec())?).map_err(|_| anyhow!("Invalid reply"))
 }

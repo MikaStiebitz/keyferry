@@ -28,7 +28,7 @@ impl<T> Owned<T> {
         let status = call(&mut object);
         ensure!(
             status == 0 && !object.is_null(),
-            "Code-Signatur konnte nicht gelesen werden ({status})"
+            "Could not read the code signature ({status})"
         );
         Ok(Self(object))
     }
@@ -71,12 +71,12 @@ impl PeerAuthenticator {
         };
         ensure!(
             status == 0 && size as usize == mem::size_of_val(&token),
-            "Audit-Token der Gegenstelle fehlt"
+            "The peer has no audit token"
         );
         let pid = token[5] as libc::pid_t;
         ensure!(
             token[1] == unsafe { libc::geteuid() } && pid > 0,
-            "Gegenstelle wurde abgelehnt"
+            "The peer was rejected"
         );
         let audit = CFData::from_buffer(unsafe {
             std::slice::from_raw_parts(token.as_ptr().cast(), mem::size_of_val(&token))
@@ -92,7 +92,7 @@ impl PeerAuthenticator {
             )
         })?;
         let status = unsafe { SecCodeCheckValidity(guest.0, 0, self.0.0) };
-        ensure!(status == 0, "Code-Signatur der Gegenstelle wurde abgelehnt");
+        ensure!(status == 0, "The code signature of the peer was rejected");
         Ok(pid)
     }
 }
@@ -109,7 +109,7 @@ pub fn parent_pid(pid: libc::pid_t) -> Result<libc::pid_t> {
             size,
         )
     };
-    ensure!(read == size, "Elternprozess konnte nicht ermittelt werden");
+    ensure!(read == size, "Could not find the parent process");
     Ok(unsafe { info.assume_init() }.pbi_ppid as libc::pid_t)
 }
 
@@ -119,13 +119,13 @@ pub fn verify_chrome(path: &Path) -> Result<()> {
         true,
         r#"anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV" and identifier "com.google.Chrome""#,
     )
-    .context("Chrome-Code-Signatur wurde abgelehnt")
+    .context("The code signature of Chrome was rejected")
 }
 
 /// Checks that a program carries the signature of the given developer.
 pub fn verify(path: &Path, bundle: bool, requirement: &str) -> Result<()> {
     let url =
-        CFURL::from_path(path, bundle).ok_or_else(|| anyhow::anyhow!("Ungültiger Programmpfad"))?;
+        CFURL::from_path(path, bundle).ok_or_else(|| anyhow::anyhow!("Invalid program path"))?;
     let code = Owned::create(|out| unsafe {
         SecStaticCodeCreateWithPath(url.as_concrete_TypeRef(), 0, out)
     })?;
@@ -137,7 +137,7 @@ pub fn verify(path: &Path, bundle: bool, requirement: &str) -> Result<()> {
     // The signed main executable is what we start and what the kernel checks.
     let status =
         unsafe { SecStaticCodeCheckValidity(code.0, kSecCSDoNotValidateResources, requirement.0) };
-    ensure!(status == 0, "Signatur passt nicht ({status})");
+    ensure!(status == 0, "The signature does not match ({status})");
     Ok(())
 }
 

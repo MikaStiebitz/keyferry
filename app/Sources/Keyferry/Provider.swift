@@ -18,10 +18,10 @@ struct Provider: Equatable {
     /// Test and live keys of one service belong together.
     var family: String { logo ?? name.lowercased() }
 
-    /// "Stripe" for "Stripe, Testmodus".
+    /// "Stripe" for "Stripe, test mode".
     var brand: String { String(name.prefix { $0 != "," }) }
 
-    static let other = Provider("Sonstiges", "key.horizontal", 0xC2412D)
+    static let other = Provider("Other", "key.horizontal", 0xC2412D)
 
     /// Many keys have no telling shape. Then the name decides: "paypal-shop" belongs to PayPal.
     static func of(_ id: String?, name: String = "") -> Provider {
@@ -43,9 +43,9 @@ struct Provider: Equatable {
         "openai": Provider("OpenAI", "sparkles", 0x0B7A66, logo: "openai"),
         "anthropic": Provider("Anthropic", "sparkles", 0xB04A28, logo: "anthropic"),
         "stripe": Provider("Stripe", "creditcard", 0x6D3FE0, logo: "stripe"),
-        "stripe-live": Provider("Stripe, Live-Modus", "creditcard", 0x6D3FE0, logo: "stripe"),
-        "stripe-test": Provider("Stripe, Testmodus", "creditcard", 0x6D3FE0, logo: "stripe"),
-        "stripe-webhook": Provider("Stripe-Webhook", "creditcard", 0x6D3FE0, logo: "stripe"),
+        "stripe-live": Provider("Stripe, live mode", "creditcard", 0x6D3FE0, logo: "stripe"),
+        "stripe-test": Provider("Stripe, test mode", "creditcard", 0x6D3FE0, logo: "stripe"),
+        "stripe-webhook": Provider("Stripe, webhook", "creditcard", 0x6D3FE0, logo: "stripe"),
         "supabase": Provider("Supabase", "cylinder.split.1x2", 0x15803D, logo: "supabase"),
         "vercel": Provider("Vercel", "triangle", 0x3F3F46, logo: "vercel"),
         "cloudflare": Provider("Cloudflare", "cloud", 0xB84A0E, logo: "cloudflare"),
@@ -64,7 +64,7 @@ struct Provider: Equatable {
         "mongodb": Provider("MongoDB", "cylinder.split.1x2", 0x2C7A3F, logo: "mongodb"),
         "redis": Provider("Redis", "cylinder.split.1x2", 0xC4302B, logo: "redis"),
         "postgres": Provider("PostgreSQL", "cylinder.split.1x2", 0x336791, logo: "postgres"),
-        "database-url": Provider("Datenbank-Adresse", "cylinder.split.1x2", 0x0E7490),
+        "database-url": Provider("Database URL", "cylinder.split.1x2", 0x0E7490),
         "slack": Provider("Slack", "bubble.left.and.bubble.right", 0x8E2A7E, logo: "slack"),
         "discord": Provider("Discord", "bubble.left.and.bubble.right", 0x4B57D6, logo: "discord"),
         "telegram": Provider("Telegram", "paperplane", 0x1A73A6, logo: "telegram"),
@@ -102,7 +102,7 @@ struct Provider: Equatable {
         "tailscale": Provider("Tailscale", "network", 0x475569, logo: "tailscale"),
         "1password": Provider("1Password", "key.horizontal", 0x1A5FD0, logo: "1password"),
         "jwt": Provider("JSON Web Token", "person.text.rectangle", 0x7A3EB1, logo: "jwt"),
-        "private-key": Provider("Privater Schlüssel", "key.horizontal", 0x475569),
+        "private-key": Provider("Private key", "key.horizontal", 0x475569),
     ]
 }
 

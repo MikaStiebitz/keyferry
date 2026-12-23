@@ -48,24 +48,24 @@
 
   function refused(token, reason, retry) {
     panel.show({
-      title: 'Token nicht gespeichert',
-      lines: [reason || 'Keyferry ist nicht erreichbar.', 'Der Token ist auf der Seite verdeckt.'],
+      title: 'Token not saved',
+      lines: [reason || 'Keyferry cannot be reached.', 'The token is hidden on this page.'],
       buttons: [
-        ['Erneut versuchen', retry],
-        ['Token einblenden', () => { release(token); panel.hide(); }],
+        ['Try again', retry],
+        ['Show token', () => { release(token); panel.hide(); }],
       ],
     });
   }
 
   async function capture(token, request) {
-    panel.show({ title: 'Token wird gespeichert …' });
+    panel.show({ title: 'Saving the token …' });
     const reply = await send({ type: 'capture', request_id: request.request_id, value: token });
     if (reply.ok) {
       openRequest = null;
       masker.forget(token);
       panel.show({
-        title: `Gespeichert als ${request.name}`,
-        lines: ['Deine KI kennt nur den Namen. Dieses Fenster schließt sich gleich.'],
+        title: `Saved as ${request.name}`,
+        lines: ['Your AI only knows the name. This window will close in a moment.'],
       });
       return;
     }
@@ -87,26 +87,26 @@
     const { name, permissions, expires_in_days: days } = reply.request;
     const rights = Object.entries(permissions).map(([key, level]) => `${key}: ${level}`);
     panel.show({
-      title: 'Deine KI fragt einen GitHub-Token an',
+      title: 'Your AI is requesting a GitHub token',
       lines: [
         `Name: ${name}`,
-        `Rechte: ${rights.join(', ')}`,
-        `Gültig: ${days} ${days === 1 ? 'Tag' : 'Tage'}`,
-        'Prüfe die Rechte, wähle die Repositories und klicke auf „Generate token“. ' +
-          'Keyferry übernimmt den Wert, deine KI sieht ihn nicht.',
+        `Permissions: ${rights.join(', ')}`,
+        `Valid for: ${days} ${days === 1 ? 'day' : 'days'}`,
+        'Check the permissions, pick the repositories and click “Generate token”. ' +
+          'Keyferry takes the value, your AI does not see it.',
       ],
-      buttons: [['Anfrage abbrechen', () => cancel(reply.request)]],
+      buttons: [['Cancel request', () => cancel(reply.request)]],
     });
   }
 
   async function cancel(request) {
     const reply = await send({ type: 'cancel', request_id: request.request_id });
     if (!reply.ok) {
-      panel.show({ title: 'Abbrechen fehlgeschlagen', lines: ['Schließe einfach dieses Fenster.'] });
+      panel.show({ title: 'Could not cancel', lines: ['Just close this window.'] });
       return;
     }
     openRequest = null;
-    panel.show({ title: 'Anfrage abgebrochen', lines: ['Du kannst dieses Fenster schließen.'] });
+    panel.show({ title: 'Request cancelled', lines: ['You can close this window.'] });
   }
 
   const panel = (() => {

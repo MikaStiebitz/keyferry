@@ -213,7 +213,7 @@ impl Redactor {
                 AhoCorasick::builder()
                     .match_kind(MatchKind::LeftmostLongest)
                     .build(patterns.iter().map(|pattern| pattern.as_slice()))
-                    .map_err(|_| anyhow!("Schwärzung konnte nicht vorbereitet werden"))?,
+                    .map_err(|_| anyhow!("Could not prepare the redaction"))?,
             )
         };
         Ok(Self {

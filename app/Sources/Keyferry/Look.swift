@@ -2,7 +2,7 @@ import SwiftUI
 
 /// What the user can change about the look, and what it starts with.
 enum Look: String, CaseIterable {
-    case system = "System", light = "Hell", dark = "Dunkel"
+    case system = "System", light = "Light", dark = "Dark"
 
     static let key = "look"
     static let clarityKey = "clarity"
@@ -19,7 +19,7 @@ enum Look: String, CaseIterable {
 
 /// The light in the glass: the color of the current secret, or always the same one.
 enum Glow: String, CaseIterable {
-    case provider = "Nach Anbieter", violet = "Violett", blue = "Blau", green = "Grün", coral = "Koralle", none = "Ohne"
+    case provider = "By provider", violet = "Violet", blue = "Blue", green = "Green", coral = "Coral", none = "None"
 
     static let key = "glow"
 
@@ -45,25 +45,25 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("Aussehen") { appearance }
+            Section("Appearance") { appearance }
             Section {
                 Toggle(isOn: Binding(get: { lockable }, set: { on in Task { await lock.set(on) } })) {
-                    Text("App sperren")
-                    Text("Öffnet sich mit Touch ID oder dem Passwort deines Macs.")
+                    Text("Lock the app")
+                    Text("Opens with Touch ID or your Mac password.")
                 }
                 .disabled(lock.asking)
                 if lockable {
-                    Picker("Sperren nach", selection: $delay) {
-                        Text("1 Minute").tag(1)
-                        Text("5 Minuten").tag(5)
-                        Text("15 Minuten").tag(15)
-                        Text("1 Stunde").tag(60)
+                    Picker("Lock after", selection: $delay) {
+                        Text("1 minute").tag(1)
+                        Text("5 minutes").tag(5)
+                        Text("15 minutes").tag(15)
+                        Text("1 hour").tag(60)
                     }
                 }
             } header: {
-                Text("Sicherheit")
+                Text("Security")
             } footer: {
-                Text("Kopieren und neue Befehle fragen immer nach Touch ID, auch ohne diese Sperre.")
+                Text("Copying and new commands always ask for Touch ID, even without this lock.")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -74,29 +74,29 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var appearance: some View {
-        Picker("Erscheinungsbild", selection: $look) {
+        Picker("Mode", selection: $look) {
             ForEach(Look.allCases, id: \.self) { Text($0.rawValue) }
         }
         .pickerStyle(.segmented)
         .onChange(of: look) { look.apply() }
-        LabeledContent("Farbe im Glas") {
+        LabeledContent("Glass color") {
             HStack(spacing: 10) {
                 ForEach(Glow.allCases, id: \.self) { choice in swatch(choice) }
             }
         }
         Slider(value: $clarity, in: 0...1) {
-            Text("Durchsicht")
+            Text("Translucency")
         } minimumValueLabel: {
-            Text("Wenig").font(.callout).foregroundStyle(Color.secondary)
+            Text("Low").font(.callout).foregroundStyle(Color.secondary)
         } maximumValueLabel: {
-            Text("Viel").font(.callout).foregroundStyle(Color.secondary)
+            Text("High").font(.callout).foregroundStyle(Color.secondary)
         }
         .disabled(opaque)
         if opaque {
-            Text("In den Systemeinstellungen ist „Transparenz reduzieren“ eingeschaltet.")
+            Text("“Reduce transparency” is turned on in System Settings.")
                 .font(.callout).foregroundStyle(.secondary)
         }
-        Button("Zurücksetzen") {
+        Button("Reset") {
             (look, glow, clarity) = (.system, .provider, Look.clarity)
         }
     }

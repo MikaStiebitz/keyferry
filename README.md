@@ -4,140 +4,142 @@
 
 # Keyferry
 
-**Dein Agent benutzt deine Keys, ohne sie je zu sehen.**
+**Your agent uses your keys without ever seeing them.**
 
-Ein Tresor für den Mac. Claude Code und Codex arbeiten mit Namen wie `stripe-live-shop`, den echten Wert bekommt nur der Befehl, den du freigibst.
+A vault for the Mac. Claude Code and Codex work with names like `stripe-live-shop`. Only the command you approve gets the real value.
 
-<img src="assets/demo.gif" width="800" alt="Ein Stripe-Key wird eingefügt. Keyferry erkennt Anbieter und Umgebung und schlägt einen Namen vor. Der Key landet im Projekt Shop unter Stripe und wird für 30 Sekunden kopiert.">
+<img src="assets/demo.gif" width="800" alt="A Stripe key is pasted. Keyferry recognizes the provider and the environment and suggests a name. The key lands in the Shop project under Stripe and is copied for 30 seconds.">
 
 </div>
 
-## So funktioniert es
+## How it works
 
-<img src="assets/flow.svg" width="100%" alt="Der Agent schickt nur einen Namen. Keyferry fragt dich per Touch ID, startet den Befehl mit dem echten Wert und gibt die geschwärzte Ausgabe zurück.">
+<img src="assets/flow.svg" width="100%" alt="The agent only sends a name. Keyferry asks you with Touch ID, starts the command with the real value and returns the redacted output.">
 
-Taucht ein Key in der Ausgabe auf, steht dort `[keyferry:stripe-live-shop]`. Im Chat landet er nie.
+If a key shows up in the output, the agent reads `[keyferry:stripe-live-shop]` instead. It never reaches the chat.
 
-## Installieren
+## Install
 
-Du brauchst einen Mac mit Apple-Chip, macOS 26 und Google Chrome.
+You need a Mac with Apple silicon, macOS 26 and Google Chrome.
 
 ```bash
-curl -fsSL https://github.com/OWNER/keyferry/releases/latest/download/install.sh | bash
+curl -fsSL https://github.com/MikaStiebitz/keyferry/releases/latest/download/install.sh | bash
 ```
 
-Danach eine neue Agenten-Sitzung starten. Fertig. Das Skript legt die App in `~/Applications`, startet den Hintergrunddienst und richtet Claude Code und Codex ein, je nachdem, was es findet. Ob alles läuft, zeigt `keyferry doctor`.
+Then start a new agent session. That's it. The script puts the app in `~/Applications`, starts the background service and sets up Claude Code and Codex, whichever it finds. `keyferry doctor` shows whether everything is running.
 
-**Oder dein Agent macht es.** Schick ihm diesen Satz:
+**Or let your agent do it.** Send it this:
 
-> Installiere Keyferry nach der Anleitung in https://github.com/OWNER/keyferry und prüfe es mit `keyferry doctor`.
+> Install Keyferry by following https://github.com/MikaStiebitz/keyferry and check it with `keyferry doctor`.
 
 <details>
-<summary>Hinweise für Agenten</summary>
+<summary>Notes for agents</summary>
 
-1. Den Installationsbefehl oben ausführen. Er stellt keine Fragen und braucht kein `sudo`.
-2. Prüfen: `"$HOME/Library/Application Support/Keyferry/bin/keyferry" doctor`. Jede Zeile muss mit ✓ beginnen, sonst steht darunter, was zu tun ist.
-3. Dem Menschen sagen, dass Keyferry ab der nächsten Sitzung bereitsteht. Skill und MCP-Server sind dann geladen.
+1. Run the install command above. It asks no questions and needs no `sudo`.
+2. Check it: `"$HOME/Library/Application Support/Keyferry/bin/keyferry" doctor`. Every line must start with ✓. If one does not, the line below it says what to do.
+3. Tell the human that Keyferry is ready from the next session on. The skill and the MCP server are loaded then.
 
-Nur einen Agenten einrichten: `| bash -s -- --claude` oder `--codex`. Keinen: `--no-agents`.
+To set up only one agent: `| bash -s -- --claude` or `--codex`. For none: `--no-agents`.
 
 </details>
 
 <details>
-<summary>Selbst bauen</summary>
+<summary>Build it yourself</summary>
 
-Dafür brauchst du Xcode 26 und Rust (`brew install rust`).
+You need Xcode 26 and Rust (`brew install rust`).
 
 ```bash
 scripts/install.sh
 ```
 
-Mit einem Apple-Zertifikat signiert das Skript damit. Ohne Zertifikat, wie beim fertigen Paket, fragt der Schlüsselbund nach jedem Update einmal nach deinem Passwort.
+If you have an Apple certificate, the script signs with it. Without one, as with the ready-made package, the keychain asks for your password once after every update.
 
 </details>
 
-## Benutzen
+## Use
 
-**Sag deinem Agenten einfach, was du willst.** Ein Skill bringt ihm bei, Keyferry zu nehmen, sobald ein Key gebraucht wird.
+**Just tell your agent what you want.** A skill teaches it to use Keyferry whenever a key is needed.
 
-> Liste meine offenen Pull Requests auf. Hol dir dafür über Keyferry einen GitHub-Token mit Leserechten.
+> List my open pull requests. Use Keyferry to get a GitHub token with read access for that.
 
-1. Chrome öffnet sich mit dem ausgefüllten GitHub-Formular. Du wählst die Repositories und klickst auf „Generate token“.
-2. Keyferry nimmt den Token von der Seite, verdeckt ihn sofort und legt ihn in den Tresor.
-3. Der Agent will `gh pr list` starten. Touch ID zeigt dir den ganzen Befehl.
-4. Ab jetzt läuft genau dieser Befehl in diesem Ordner ohne Nachfrage.
+1. Chrome opens with the GitHub form filled in. You pick the repositories and click “Generate token”.
+2. Keyferry takes the token from the page, hides it at once and puts it in the vault.
+3. The agent wants to run `gh pr list`. Touch ID shows you the whole command.
+4. From now on, exactly this command runs in this folder without asking.
 
-**Keys anderer Dienste legst du selbst an.** <kbd>⌘</kbd><kbd>N</kbd>, einfügen, speichern. Rund 45 Arten von Keys erkennt Keyferry an ihrer Form, weitere Anbieter am Namen, und schlägt dir einen Namen vor.
+**You add keys for other services yourself.** <kbd>⌘</kbd><kbd>N</kbd>, paste, save. Keyferry recognizes about 45 kinds of keys by their shape and more providers by name, and suggests a name for you.
 
-> Deploy das mit `cloudflare-shop` aus Keyferry.
+> Deploy this with `cloudflare-shop` from Keyferry.
 
-**Brauchst du selbst einen Key,** kopierst du ihn über das Schlüsselsymbol in der Menüleiste. Nach 30 Sekunden ist die Zwischenablage wieder leer.
+**When you need a key yourself,** copy it from the key icon in the menu bar. The clipboard is empty again after 30 seconds.
 
-### Sortiert nach Projekt, Anbieter und Umgebung
+### Sorted by project, provider and environment
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/vault-dark.png">
-  <img src="assets/vault-light.png" width="100%" alt="Die Tresor-App: links die Secrets nach Projekten sortiert, der Eintrag Stripe ist aufgeklappt und zeigt Test, Staging und Produktion, rechts ein GitHub-Token mit Kopieren-Knopf, freigegebenen Befehlen und den letzten Aufrufen">
+  <img src="assets/vault-light.png" width="100%" alt="The vault app: on the left the secrets sorted by project, with Stripe expanded to show test, staging and production; on the right a GitHub token with a copy button, approved commands and recent runs">
 </picture>
 
-Hat ein Projekt mehrere Keys eines Anbieters, stehen sie unter einem Eintrag, den du aufklappst: Entwicklung, Test, Staging, Produktion. Bei Stripe liest Keyferry die Umgebung schon am Key ab.
+When a project has several keys from one provider, they sit under one entry that you expand: development, test, staging, production. For Stripe, Keyferry reads the environment from the key itself.
 
-Dein Agent sieht beides. Für den Shop nimmt er den Stripe-Key vom Shop, und den Produktions-Key nur, wenn du ihn nennst. Welche Umgebung ein Befehl benutzt, steht auch in der Touch-ID-Abfrage.
+Your agent sees both. For the shop it takes the shop's Stripe key, and it takes the production key only when you name it. The Touch ID prompt also says which environment a command uses.
 
-### Aussehen und App-Sperre
+### Appearance and app lock
 
-Mit <kbd>⌘</kbd><kbd>,</kbd> stellst du hell oder dunkel ein, dazu Farbe und Durchsicht des Glases. Dort schaltest du auch die App-Sperre ein: Der Tresor öffnet sich dann nur mit Touch ID oder dem Passwort deines Macs und schließt sich nach ein paar Minuten von selbst.
+Press <kbd>⌘</kbd><kbd>,</kbd> to choose light or dark and to set the color and translucency of the glass. You can also turn on the app lock there: the vault then opens only with Touch ID or your Mac password, and closes by itself after a few minutes.
 
-### Fest im Projekt verankern
+### Make it a rule for a project
 
-Soll ein Projekt immer Keyferry benutzen, reicht ein Satz in `CLAUDE.md` oder `AGENTS.md`:
+If a project should always use Keyferry, one line in `CLAUDE.md` or `AGENTS.md` is enough:
 
 ```markdown
-Secrets kommen aus Keyferry (Skill `keyferry`, Projekt „Shop“). Keine Keys im Chat, keine `.env` lesen.
+Secrets come from Keyferry (skill `keyferry`, project “Shop”). No keys in the chat, do not read `.env`.
 ```
 
-### Mit deinem Passwortmanager
+### With your password manager
 
-| | So geht es |
+| | How it works |
 |---|---|
-| **1Password** | Füge statt des Keys einen Verweis ein: `op://Tresor/Eintrag/Feld`. Der Wert bleibt in 1Password, Keyferry holt ihn erst, wenn ein Befehl ihn braucht. Voraussetzung ist die [1Password-CLI](https://developer.1password.com/docs/cli/get-started/) mit eingeschalteter App-Integration. |
-| **Apple Passwörter und andere** | Rechtsklick ins Feld „Wert“, dann „Automatisch ausfüllen“ und „Passwörter“. Das übernimmt den Key einmalig in den Tresor. Dauerhaft verknüpfen lässt Apple andere Apps nicht. |
+| **1Password** | Paste a reference instead of the key: `op://Vault/Item/field`. The value stays in 1Password, and Keyferry fetches it only when a command needs it. This requires the [1Password CLI](https://developer.1password.com/docs/cli/get-started/) with the app integration turned on. |
+| **Apple Passwords and others** | Right-click the “Value” field, then “AutoFill” and “Passwords”. This copies the key into the vault once. Apple does not let other apps link to it permanently. |
 
-## Sicherheit
+## Security
 
-Nichts liegt im Klartext auf der Platte.
+Nothing is stored in plain text on disk.
 
-| Was | Wie es liegt |
+| What | How it is stored |
 |---|---|
-| Keys, Namen, Projekte, Notizen, Freigaben | Eine Datei, verschlüsselt mit XChaCha20-Poly1305 |
-| Protokoll der Aufrufe | Jede Zeile einzeln verschlüsselt, Werte stehen nie darin |
-| Der Schlüssel dazu | Im macOS-Schlüsselbund, nur für Keyferry freigegeben |
+| Keys, names, projects, notes, approvals | One file, encrypted with XChaCha20-Poly1305 |
+| Log of the runs | Every line encrypted on its own, values are never in it |
+| The key to all of this | In the macOS keychain, released only to Keyferry |
 
-Kopieren, Ersetzen und Löschen brauchen jedes Mal Touch ID. Eine Funktion, die einen Wert anzeigt oder an ein Programm zurückgibt, gibt es nicht, auch nicht für die App.
+Copying, replacing and removing need Touch ID every time. There is no function that shows a value or returns it to a program, not even for the app.
 
-| Davor schützt Keyferry | Davor nicht |
+| Keyferry protects against | It does not protect against |
 |---|---|
-| Keys im Chatverlauf, in MCP-Antworten und Protokollen | Ein bösartiger Befehl, den du freigibst. Er bekommt den Wert und kann ihn verschicken. |
-| Keys in der Ausgabe von Befehlen, auch als Base64, Hex oder URL-kodiert | Werte, die ein Befehl verschlüsselt, zerlegt oder in eine Datei schreibt |
-| Fremde Programme, die den Dienst ansprechen: nur gleich signierte dürfen | Schadsoftware, die unter deinem Benutzer läuft |
-| | Skripte, die sich nach der Freigabe ändern. Geprüft wird nur das gestartete Programm. |
-| | Kopierte Werte, solange sie in der Zwischenablage liegen (höchstens 30 Sekunden) |
+| Keys in the chat history, in MCP replies and in logs | A malicious command that you approve. It gets the value and can send it anywhere. |
+| Keys in the output of commands, also as Base64, hex or URL-encoded | Values that a command encrypts, splits or writes to a file |
+| Other programs talking to the service: only those with the same signature may | Malware running under your user account |
+| | Scripts that change after you approve them. Only the program that is started is checked. |
+| | Copied values while they are on the clipboard (at most 30 seconds) |
 
-**Lies den Befehl in der Touch-ID-Abfrage.** Sie ist die Stelle, an der du entscheidest. Alle Regeln und bekannten Grenzen stehen in [docs/design.md](docs/design.md).
+**Read the command in the Touch ID prompt.** That is where you decide. All rules and known limits are in [docs/design.md](docs/design.md).
 
-## Befehle
+## Commands
 
-| Befehl | Zweck |
+If `~/.local/bin` exists, `keyferry` is linked there. Otherwise call `~/Library/Application\ Support/Keyferry/bin/keyferry`.
+
+| Command | Purpose |
 |---|---|
-| `keyferry list` | Namen und Ablaufdaten zeigen |
-| `pbpaste \| keyferry add NAME` | Secret aus der Zwischenablage anlegen, mit `--project SHOP` gleich im richtigen Projekt |
-| `keyferry copy NAME` | Wert für 30 Sekunden kopieren |
-| `keyferry remove NAME` | Secret löschen |
-| `keyferry approvals list` | Freigegebene Befehle zeigen, mit `clear` alle entziehen |
-| `keyferry doctor` | Installation prüfen |
-| `keyferry uninstall` | Entfernen, der Tresor bleibt. Mit `--delete-data` wird auch er gelöscht. |
+| `keyferry list` | Show names and expiry dates |
+| `pbpaste \| keyferry add NAME` | Add a secret from the clipboard, with `--project SHOP` right into its project |
+| `keyferry copy NAME` | Copy a value for 30 seconds |
+| `keyferry remove NAME` | Remove a secret |
+| `keyferry approvals list` | Show the approved commands, `clear` revokes them all |
+| `keyferry doctor` | Check the installation |
+| `keyferry uninstall` | Remove Keyferry, the vault stays. `--delete-data` deletes it too. |
 
-## Entwickeln
+## Develop
 
 ```bash
 cargo test --features testing
@@ -151,24 +153,24 @@ node --test 'tests/extension/*.test.mjs'
 cargo build --features testing && node scripts/e2e.mjs
 ```
 
-Der letzte Test fährt den ganzen Weg ab: echtes Chrome ohne Fenster, nachgebaute GitHub-Seite, Token übernehmen, Befehl ausführen, danach alle Dateien und Ausgaben nach dem Klartext absuchen.
+The last test goes the whole way: a real Chrome without a window, a copy of the GitHub page, taking the token, running a command, and then searching all files and output for the plain value.
 
-| Ordner | Inhalt |
+| Folder | Content |
 |---|---|
-| `src/` | Dienst, MCP-Server und Befehlszeile (Rust) |
-| `app/` | Tresor-App (SwiftUI) |
-| `extension/` | Chrome-Erweiterung, die den Token übernimmt |
-| `skills/keyferry/` | Anleitung für Agenten |
-| `docs/design.md` | Aufbau und Sicherheitsregeln |
+| `src/` | Service, MCP server and command line (Rust) |
+| `app/` | Vault app (SwiftUI) |
+| `extension/` | Chrome extension that takes the token |
+| `skills/keyferry/` | Instructions for agents |
+| `docs/design.md` | Structure and security rules |
 
-**Neues Icon:** `assets/Keyferry.icon` im Icon Composer bearbeiten, dann
+**New icon:** edit `assets/Keyferry.icon` in Icon Composer, then run
 
 ```bash
 xcrun actool assets/Keyferry.icon --compile app/Resources --app-icon Keyferry --platform macosx --minimum-deployment-target 26.0 --output-partial-info-plist /dev/null
 ```
 
-**Veröffentlichen:** Ein Tag wie `v0.1.0` baut das Paket über GitHub Actions und hängt es an das Release. Von Hand geht es mit `scripts/package.sh ADRESSE`.
+**Release:** a tag like `v0.1.0` builds the package with GitHub Actions and attaches it to the release. By hand it is `scripts/package.sh ADDRESS`.
 
-## Lizenz
+## License
 
-[MIT](LICENSE). Die Logos stammen aus [Simple Icons](https://simpleicons.org) (CC0). Marken gehören ihren Inhabern, Keyferry steht mit ihnen in keiner Verbindung.
+[MIT](LICENSE). The logos come from [Simple Icons](https://simpleicons.org) (CC0). Trademarks belong to their owners, and Keyferry is not affiliated with any of them.

@@ -119,7 +119,7 @@ struct CardButtonStyle: ButtonStyle {
 struct MaskedValue: View {
     var body: some View {
         Text(String(repeating: "●", count: 16)).font(.system(size: 9)).kerning(4).opacity(0.85)
-            .accessibilityLabel("Wert verborgen")
+            .accessibilityLabel("Value hidden")
     }
 }
 
@@ -137,11 +137,11 @@ struct ExpiryLabel: View {
 
     private var text: String {
         switch (days, short) {
-        case (...0, _): "abgelaufen"
-        case (1, true): "1 Tag"
-        case (_, true): "\(days) Tage"
-        case (1, false): "läuft morgen ab"
-        case (_, false): "läuft in \(days) Tagen ab"
+        case (...0, _): "expired"
+        case (1, true): "1 day"
+        case (_, true): "\(days) days"
+        case (1, false): "expires tomorrow"
+        case (_, false): "expires in \(days) days"
         }
     }
 }

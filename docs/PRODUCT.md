@@ -6,28 +6,28 @@ product
 
 ## Users
 
-Entwickler, die mit KI-Agenten wie Claude Code oder Codex am Mac arbeiten. Sie öffnen den Tresor mitten in der Arbeit für wenige Sekunden: einen Key kopieren, einen neuen ablegen, nachsehen, welcher Befehl ihn benutzen darf.
+Developers who work with AI agents such as Claude Code or Codex on a Mac. They open the vault in the middle of their work for a few seconds: to copy a key, add a new one, or see which command may use it.
 
 ## Product Purpose
 
-Keyferry bringt Secrets vom Dashboard in den Tresor und in Befehle, ohne dass eine KI den Wert sieht. Erfolg heißt: Der Mensch bestätigt kurz und kopiert nie wieder Keys von Hand in Dateien.
+Keyferry brings secrets from the dashboard into the vault and into commands without an AI seeing the value. Success means: the human confirms briefly and never copies keys into files by hand again.
 
 ## Brand Personality
 
-Ruhig, direkt, verlässlich. Sagt, was passiert, und zeigt es nachprüfbar.
+Calm, direct, reliable. Says what happens and shows it in a way you can check.
 
 ## Anti-references
 
-Hacker-Ästhetik (Schwarz mit Grün, Matrix, Schlösser und Schilde), Banken-Navy, SaaS-Karten mit Icon und Überschrift. Glas, durch das man den Text dahinter lesen kann: Es bleibt milchig.
+Hacker looks (black and green, Matrix, padlocks and shields), banking navy, SaaS cards with an icon and a heading. Glass that lets you read the text behind it: it stays milky.
 
 ## Design Principles
 
-- Ein Werkzeug des Systems: native Bedienelemente, Tastatur zuerst, helles und dunkles Erscheinungsbild.
-- Jedes Secret beantwortet drei Fragen: Was ist es, wer darf es benutzen, wann wurde es benutzt?
-- Farbe bedeutet etwas. Karte und Licht im Glas tragen die Farbe des Anbieters, Violett gehört zu Keyferry selbst.
-- Ein Fenster aus Glas: Formen und Farben dahinter schimmern durch, jeder Text bleibt gut lesbar. Aussehen und Durchsicht bestimmt der Nutzer.
-- Nie einen Wert anzeigen. Kopieren reicht.
+- A tool of the system: native controls, keyboard first, light and dark.
+- Every secret answers three questions: what is it, who may use it, when was it used?
+- Color means something. The card and the light in the glass carry the color of the provider, violet belongs to Keyferry itself.
+- A window made of glass: shapes and colors behind it shimmer through, all text stays easy to read. The user decides on the look and the translucency.
+- Never show a value. Copying is enough.
 
 ## Accessibility & Inclusion
 
-Kontrast mindestens 4,5:1, vollständig per Tastatur und VoiceOver bedienbar, „Bewegung reduzieren“ wird beachtet, Zustände nie nur über Farbe.
+Contrast of at least 4.5:1, fully usable with the keyboard and VoiceOver, “Reduce motion” is respected, states never rely on color alone.

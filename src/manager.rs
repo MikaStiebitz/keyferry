@@ -40,14 +40,14 @@ fn program(paths: &Paths) -> Result<PathBuf> {
         .iter()
         .find_map(|path| std::fs::canonicalize(path).ok())
         .ok_or_else(|| {
-            anyhow!("Das Befehlszeilenprogramm von 1Password fehlt: brew install 1password-cli")
+            anyhow!("The 1Password command-line tool is missing: brew install 1password-cli")
         })?;
     crate::peer::verify(
         &found,
         false,
         r#"anchor apple generic and certificate leaf[subject.OU] = "2BUA8C4S2C""#,
     )
-    .context("Das Programm „op“ stammt nicht von 1Password")?;
+    .context("The program “op” does not come from 1Password")?;
     Ok(found)
 }
 
@@ -55,7 +55,7 @@ fn program(paths: &Paths) -> Result<PathBuf> {
 pub fn fetch(reference: &str, paths: &Paths) -> Result<SecretValue> {
     ensure!(
         reference.len() <= 512 && REFERENCE.is_match(reference),
-        "Ungültiger 1Password-Verweis. Er sieht so aus: op://Tresor/Eintrag/Feld"
+        "Invalid 1Password reference. It looks like this: op://Vault/Item/field"
     );
     let account = user()?;
     let mut child = Command::new(program(paths)?)
@@ -68,7 +68,7 @@ pub fn fetch(reference: &str, paths: &Paths) -> Result<SecretValue> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| anyhow!("1Password konnte nicht gestartet werden"))?;
+        .map_err(|_| anyhow!("Could not start 1Password"))?;
     let output = child
         .stdout
         .take()
@@ -101,7 +101,7 @@ pub fn fetch(reference: &str, paths: &Paths) -> Result<SecretValue> {
         .map(SecretValue::new)
         .ok_or_else(|| {
             anyhow!(
-                "1Password hat den Wert nicht geliefert. Ist die App entsperrt, die Befehlszeilen-Integration unter „Entwickler“ eingeschaltet und der Verweis richtig?"
+                "1Password did not return the value. Is the app unlocked, the command-line integration turned on under “Developer”, and the reference correct?"
             )
         })
 }
