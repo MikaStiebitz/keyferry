@@ -1,5 +1,29 @@
-import AppKit
+import SwiftUI
 import Observation
+
+/// Where a secret counts, from harmless to critical.
+enum Place: String, Codable, CaseIterable {
+    case development, test, staging, production
+
+    var name: String {
+        switch self {
+        case .development: "Entwicklung"
+        case .test: "Test"
+        case .staging: "Staging"
+        case .production: "Produktion"
+        }
+    }
+
+    /// What the kind of key or the words in its name already say.
+    static func guess(provider: String?, name: String) -> Place? {
+        let words = Set((name + "-" + (provider ?? "")).split(separator: "-").map { String($0) })
+        if !words.isDisjoint(with: ["prod", "production", "live", "produktion"]) { return .production }
+        if !words.isDisjoint(with: ["staging", "stage", "preview"]) { return .staging }
+        if !words.isDisjoint(with: ["test", "testing", "sandbox"]) { return .test }
+        if !words.isDisjoint(with: ["dev", "development", "local"]) { return .development }
+        return nil
+    }
+}
 
 struct Secret: Decodable, Identifiable, Hashable {
     let id: String
@@ -10,10 +34,22 @@ struct Secret: Decodable, Identifiable, Hashable {
     let requestedPermissions: [String: String]
     let resourceOwner: String?
     let note: String?
+    let project: String?
+    let environment: Place?
+    /// The password manager that keeps the value, if it is not in the vault itself.
+    let source: String?
 
     var daysLeft: Int? {
         expiresAt.map { Int(($0.timeIntervalSinceNow / 86_400).rounded(.up)) }
     }
+    var expiresSoon: Bool { daysLeft.map { $0 <= 14 } ?? false }
+}
+
+/// Neighbours in the sidebar: all keys of one provider within a project.
+struct Shelf: Identifiable {
+    var secrets: [Secret]
+    var kind: Provider { secrets[0].kind }
+    var id: String { secrets.count == 1 ? secrets[0].id : "\(secrets[0].project ?? "")\t\(kind.family)" }
 }
 
 struct Approval: Decodable, Identifiable, Hashable {
@@ -39,14 +75,16 @@ enum Request: Encodable, Sendable {
     case status, list, listApprovals
     case history(limit: Int)
     case detect(value: String)
-    case add(name: String, value: String, expiresInDays: Int?, note: String)
+    case add(name: String, value: String, expiresInDays: Int?, note: String, project: String,
+        environment: Place?)
+    case update(name: String, note: String, project: String, environment: Place?)
     case replace(name: String, value: String, expiresInDays: Int?)
     case copy(name: String)
     case remove(name: String)
     case forgetApproval(key: String)
 
     private enum Key: String, CodingKey {
-        case type, limit, value, name, note, key
+        case type, limit, value, name, note, key, project, environment
         case expiresInDays = "expires_in_days"
     }
 
@@ -62,12 +100,20 @@ enum Request: Encodable, Sendable {
         case .detect(let value):
             try box.encode("Detect", forKey: .type)
             try box.encode(value, forKey: .value)
-        case .add(let name, let value, let days, let note):
+        case .add(let name, let value, let days, let note, let project, let environment):
             try box.encode("Add", forKey: .type)
             try box.encode(name, forKey: .name)
             try box.encode(value, forKey: .value)
             try box.encodeIfPresent(days, forKey: .expiresInDays)
             try box.encode(note, forKey: .note)
+            try box.encode(project, forKey: .project)
+            try box.encodeIfPresent(environment, forKey: .environment)
+        case .update(let name, let note, let project, let environment):
+            try box.encode("Update", forKey: .type)
+            try box.encode(name, forKey: .name)
+            try box.encode(note, forKey: .note)
+            try box.encode(project, forKey: .project)
+            try box.encodeIfPresent(environment, forKey: .environment)
         case .replace(let name, let value, let days):
             try box.encode("Replace", forKey: .type)
             try box.encode(name, forKey: .name)
@@ -106,31 +152,58 @@ final class VaultModel {
     var failure: String?
     var pane: Pane?
     var search = ""
+    /// Color of the secret being typed in, once its kind is recognized.
+    var draftTint: Color?
 
     private let bridge = Bridge()
     private var missed = 0
 
-    init() {
-        // Keeps the menu bar list current while the window is closed.
-        NotificationCenter.default.addObserver(
-            forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in await self?.refresh() }
-        }
-        Task { await refresh() }
-    }
+    init() { Task { await refresh() } }
 
     var sorted: [Secret] {
-        secrets.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    }
-
-    var visible: [Secret] {
-        sorted.filter {
-            search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
-                || $0.providerName.localizedCaseInsensitiveContains(search)
-                || ($0.note ?? "").localizedCaseInsensitiveContains(search)
+        // Keys of one service stay together, the harmless ones first.
+        secrets.sorted { first, second in
+            if first.kind.family != second.kind.family {
+                return first.kind.family.localizedStandardCompare(second.kind.family) == .orderedAscending
+            }
+            let ranks = [first, second].map { $0.environment.flatMap(Place.allCases.firstIndex) ?? -1 }
+            if ranks[0] != ranks[1] { return ranks[0] < ranks[1] }
+            return first.name.localizedStandardCompare(second.name) == .orderedAscending
         }
     }
+
+    var visible: [Secret] { matching(search) }
+
+    func matching(_ text: String) -> [Secret] {
+        sorted.filter {
+            text.isEmpty || $0.name.localizedCaseInsensitiveContains(text)
+                || $0.kind.name.localizedCaseInsensitiveContains(text)
+                || ($0.note ?? "").localizedCaseInsensitiveContains(text)
+                || ($0.environment?.name ?? "").localizedCaseInsensitiveContains(text)
+                || ($0.project ?? "").localizedCaseInsensitiveContains(text)
+        }
+    }
+
+    /// The keys of one project. Several keys of one provider share a folder, a single one stands for itself.
+    static func shelves(_ secrets: [Secret]) -> [Shelf] {
+        var shelves: [Shelf] = []
+        for secret in secrets {
+            // Unknown keys have nothing in common but being unknown.
+            if let last = shelves.last, last.kind.family == secret.kind.family, secret.kind != .other {
+                shelves[shelves.count - 1].secrets.append(secret)
+            } else {
+                shelves.append(Shelf(secrets: [secret]))
+            }
+        }
+        return shelves
+    }
+
+    var projects: [String] {
+        Set(secrets.compactMap(\.project)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    /// Color of what the window currently shows.
+    var tint: Color { draftTint ?? selected?.kind.color ?? .accentFill }
 
     var selected: Secret? {
         guard case .secret(let id) = pane else { return nil }
@@ -176,14 +249,30 @@ final class VaultModel {
         return reply?.provider
     }
 
-    func add(name: String, value: String, days: Int?, note: String) async -> Bool {
-        let done = await perform(.add(name: name, value: value, expiresInDays: days, note: note))
+    func add(name: String, value: String, days: Int?, note: String, project: String, environment: Place?)
+        async -> Bool
+    {
+        let done = await perform(.add(
+            name: name, value: value, expiresInDays: days, note: note, project: project, environment: environment))
         if done, let added = secrets.first(where: { $0.name == name }) { pane = .secret(added.id) }
         return done
     }
 
     func replace(_ secret: Secret, value: String, days: Int?) async -> Bool {
         await perform(.replace(name: secret.name, value: value, expiresInDays: days))
+    }
+
+    /// Leaves out what stays as it is. An empty text clears it.
+    func update(_ secret: Secret, note: String? = nil, project: String? = nil, environment: Place?? = nil)
+        async
+    {
+        _ = await perform(.update(
+            name: secret.name, note: note ?? secret.note ?? "", project: project ?? secret.project ?? "",
+            environment: environment ?? secret.environment))
+    }
+
+    func rename(project: String, to name: String) async {
+        for secret in secrets where secret.project == project { await update(secret, project: name) }
     }
 
     func remove(_ secret: Secret) async { _ = await perform(.remove(name: secret.name)) }

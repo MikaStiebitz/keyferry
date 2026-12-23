@@ -1,0 +1,130 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.10196,0.05882,0.38824,1.00000",
+      "srgb:0.54118,0.24706,0.98824,1.00000"
+    ],
+    "orientation": {
+      "start": {
+        "x": 0.5,
+        "y": 0
+      },
+      "stop": {
+        "x": 0.5,
+        "y": 0.7
+      }
+    }
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "name": "water",
+          "image-name": "water.svg",
+          "fill": {
+            "linear-gradient": [
+              "srgb:0.37255,0.91373,1.00000,1.00000",
+              "srgb:0.07843,0.25098,0.90980,1.00000"
+            ],
+            "orientation": {
+              "start": {
+                "x": 0.5,
+                "y": 0.6
+              },
+              "stop": {
+                "x": 0.5,
+                "y": 0.96
+              }
+            }
+          },
+          "glass": true,
+          "opacity": 1
+        }
+      ],
+      "shadow": {
+        "kind": "layer-color",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.6
+      },
+      "specular": true
+    },
+    {
+      "layers": [
+        {
+          "name": "key",
+          "image-name": "key.svg",
+          "fill": {
+            "linear-gradient": [
+              "srgb:1.00000,0.82353,0.34118,1.00000",
+              "srgb:1.00000,0.30196,0.42745,1.00000"
+            ],
+            "orientation": {
+              "start": {
+                "x": 0.12,
+                "y": 0.3
+              },
+              "stop": {
+                "x": 0.9,
+                "y": 0.75
+              }
+            }
+          },
+          "glass": true,
+          "opacity": 1
+        }
+      ],
+      "shadow": {
+        "kind": "layer-color",
+        "opacity": 0.8
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.12
+      },
+      "specular": true
+    },
+    {
+      "layers": [
+        {
+          "name": "swell",
+          "image-name": "swell.svg",
+          "fill": {
+            "linear-gradient": [
+              "srgb:0.30980,0.55294,1.00000,1.00000",
+              "srgb:0.13333,0.07451,0.72157,1.00000"
+            ],
+            "orientation": {
+              "start": {
+                "x": 0.5,
+                "y": 0.5
+              },
+              "stop": {
+                "x": 0.5,
+                "y": 0.8
+              }
+            }
+          },
+          "glass": true,
+          "opacity": 1
+        }
+      ],
+      "shadow": {
+        "kind": "layer-color",
+        "opacity": 0.4
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.45
+      },
+      "specular": true
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

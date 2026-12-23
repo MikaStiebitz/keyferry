@@ -3,32 +3,44 @@ import SwiftUI
 @main
 struct KeyferryApp: App {
     @State private var model = VaultModel()
+    @State private var lock = AppLock()
+    @AppStorage(AppLock.key) private var lockable = false
+    @AppStorage(Look.key) private var look = Look.system
 
     var body: some Scene {
         Window("Keyferry", id: "vault") {
             VaultView()
                 .environment(model)
-                .frame(minWidth: 720, minHeight: 440)
+                .environment(lock)
+                .frame(minWidth: 760, minHeight: 480)
                 .tint(.accent)
+                .onAppear { look.apply() }
         }
-        .defaultSize(width: 860, height: 560)
+        .defaultSize(width: 1000, height: 680)
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Neues Secret") { model.pane = .new }
                     .keyboardShortcut("n")
+                    .disabled(lock.locked)
             }
             CommandMenu("Secret") {
                 Button("Kopieren") { act { await model.copy($0) } }
                     .keyboardShortcut("c", modifiers: [.command, .shift])
-                    .disabled(model.selected == nil || model.busy)
+                    .disabled(model.selected == nil || model.busy || lock.locked)
                 Button("Neu laden") { Task { await model.refresh() } }
                     .keyboardShortcut("r")
+                Divider()
+                Button("Keyferry sperren") { lock.lock() }
+                    .keyboardShortcut("l", modifiers: [.command, .shift])
+                    .disabled(!lockable || lock.locked)
             }
         }
         MenuBarExtra("Keyferry", systemImage: "key.horizontal") {
-            QuickCopyMenu().environment(model)
+            QuickCopy().environment(model).environment(lock).tint(.accent)
         }
+        .menuBarExtraStyle(.window)
+        Settings { SettingsView().environment(lock).tint(.accent) }
     }
 
     private func act(_ action: @escaping (Secret) async -> Void) {
@@ -37,47 +49,17 @@ struct KeyferryApp: App {
     }
 }
 
-/// Copies a secret from any app, without opening the vault first.
-private struct QuickCopyMenu: View {
-    @Environment(VaultModel.self) private var model
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        if model.secrets.isEmpty {
-            Text("Keine Secrets im Tresor")
-        } else {
-            Text("Secret kopieren")
-            ForEach(model.sorted) { secret in
-                Button(secret.name) { Task { await model.copy(secret) } }
-            }
-        }
-        Divider()
-        Button("Tresor öffnen") { show() }
-        Button("Neues Secret …") {
-            model.pane = .new
-            show()
-        }
-        Divider()
-        Button("Beenden") { NSApp.terminate(nil) }
-    }
-
-    private func show() {
-        openWindow(id: "vault")
-        NSApp.activate()
-    }
-}
-
 extension ShapeStyle where Self == Color {
-    /// Selection, links and the running countdown. Passes 4.5:1 on both backgrounds.
+    /// Links, focus and the main action, from the evening sky of the icon.
     static var accent: Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-                ? NSColor(srgbRed: 0.965, green: 0.431, blue: 0.682, alpha: 1)
-                : NSColor(srgbRed: 0.792, green: 0.122, blue: 0.498, alpha: 1)
+                ? NSColor(srgbRed: 0.663, green: 0.608, blue: 1, alpha: 1)
+                : NSColor(srgbRed: 0.357, green: 0.239, blue: 0.941, alpha: 1)
         })
     }
     /// Filled buttons carry white text, so the fill stays dark in both modes.
-    static var accentFill: Color { Color(red: 0.792, green: 0.122, blue: 0.498) }
+    static var accentFill: Color { Color(red: 0.357, green: 0.239, blue: 0.941) }
 }
 
 extension Date {

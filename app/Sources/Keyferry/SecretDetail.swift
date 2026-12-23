@@ -6,69 +6,121 @@ struct SecretDetail: View {
     @State private var replacing = false
     @State private var newValue = ""
     @State private var lifetime: Int?
+    @FocusState private var editing: Bool
+
+    private var copied: Copied? { model.copied?.name == secret.name ? model.copied : nil }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                header
-                if replacing { replaceForm } else { ValueBar(secret: secret) }
-                approvals
-                runs
+            VStack(alignment: .leading, spacing: 18) {
+                card
+                if replacing { replaceForm }
+                HStack(spacing: 12) {
+                    ProjectMenu(secret: secret)
+                    Menu {
+                        PlaceChoices(secret: secret)
+                    } label: {
+                        if let environment = secret.environment {
+                            HStack(spacing: 7) {
+                                PlaceDot(environment: environment)
+                                Text(environment.name)
+                            }
+                        } else {
+                            Label("Umgebung", systemImage: "square.stack.3d.up")
+                        }
+                    }
+                    .menuStyle(.button).buttonStyle(QuietButtonStyle()).fixedSize()
+                    .accessibilityLabel(secret.environment.map { "Umgebung \($0.name)" } ?? "Umgebung wählen")
+                    NoteLine(secret: secret)
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 18) {
+                        approvals.frame(minWidth: 330)
+                        runs.frame(width: 250)
+                    }
+                    VStack(spacing: 18) {
+                        approvals
+                        runs
+                    }
+                }
                 facts
             }
-            .frame(maxWidth: 620, alignment: .leading)
-            .padding(28)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .frame(maxWidth: 820)
+            .padding(.horizontal, 26)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
         }
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .navigationTitle(secret.name)
-        .toolbar(removing: .title)  // The name stands right below, large and selectable.
+        .toolbar(removing: .title)  // The name stands on the card, large and selectable.
         .toolbar {
-            ToolbarItem { Spacer() }
-            ToolbarItem {
-                Menu("Mehr", systemImage: "ellipsis") {
-                    Button("Wert ersetzen …") { replacing = true }
-                    Divider()
-                    Button("Secret entfernen …", role: .destructive) { Task { await model.remove(secret) } }
-                }
-                .menuIndicator(.hidden)
-                .disabled(model.busy)
+            ToolbarSpacer(.flexible)
+            ToolbarItemGroup {
+                Button("Wert ersetzen", systemImage: "arrow.triangle.2.circlepath") { replacing = true }
+                    .help("Wert ersetzen")
+                Button("Secret entfernen", systemImage: "trash") { Task { await model.remove(secret) } }
+                    .help("Secret entfernen, fragt nach Touch ID")
             }
         }
+        .animation(.smooth(duration: 0.25), value: replacing)
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(secret.name).font(.title.weight(.semibold)).textSelection(.enabled)
-            HStack(spacing: 0) {
-                Text(secret.providerName)
-                if let days = secret.daysLeft {
-                    Text(", ")
-                    ExpiryLabel(days: days)
+    private var card: some View {
+        SecretCard(provider: secret.kind, name: secret.name, daysLeft: secret.daysLeft, countdown: copied) {
+            if let copied {
+                TimelineView(.periodic(from: copied.start, by: 1)) { context in
+                    let left = max(0, Int(copied.end.timeIntervalSince(context.date).rounded(.up)))
+                    Text("Kopiert, wird in \(left) s geleert").monospacedDigit()
                 }
+            } else if secret.source != nil {
+                Label {
+                    Text("Der Wert liegt in 1Password")
+                } icon: {
+                    ProviderMark(provider: .of(secret.source), size: 16)
+                }
+            } else {
+                MaskedValue()
             }
-            .foregroundStyle(.secondary)
+        } action: {
+            Button {
+                Task { await model.copy(secret) }
+            } label: {
+                Label(copied == nil ? "Kopieren" : "Kopiert", systemImage: copied == nil ? "touchid" : "checkmark")
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .buttonStyle(CardButtonStyle(ink: secret.kind.color))
+            .disabled(model.busy)
+            .help("Fragt nach Touch ID (⇧⌘C)")
         }
     }
 
     private var replaceForm: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                SecureField("Neuer Wert", text: $newValue).textFieldStyle(.roundedBorder).controlSize(.large)
-                PasteButton(payloadType: String.self) { newValue = $0.first ?? "" }.labelStyle(.titleOnly)
+        Pane(title: "Wert ersetzen") {
+            Field(label: "Neuer Wert", focused: editing) {
+                HStack {
+                    SecureField("Neuer Wert", text: $newValue, prompt: Text("Key oder Token")).focused($editing)
+                    PasteButton(payloadType: String.self) { newValue = $0.first ?? "" }.labelStyle(.titleOnly).tint(.primary)
+                }
+            } hint: {
+                Text("Name und freigegebene Befehle bleiben erhalten.")
             }
-            LifetimePicker(days: $lifetime).fixedSize()
+            LifetimePicker(days: $lifetime)
             HStack {
-                Button("Wert ersetzen") {
+                Spacer()
+                Button("Abbrechen", role: .cancel, action: closeReplace)
+                    .buttonStyle(QuietButtonStyle()).keyboardShortcut(.cancelAction)
+                Button("Ersetzen") {
                     Task {
                         if await model.replace(secret, value: newValue, days: lifetime) { closeReplace() }
                     }
                 }
-                .buttonStyle(.borderedProminent).tint(.accentFill)
+                .buttonStyle(.glassProminent).tint(secret.kind.color)
                 .disabled(newValue.count < 8 || model.busy)
                 .keyboardShortcut(.defaultAction)
-                Button("Abbrechen", role: .cancel, action: closeReplace).keyboardShortcut(.cancelAction)
             }
+            .controlSize(.large)
         }
+        .onAppear { editing = true }
     }
 
     private func closeReplace() {
@@ -78,129 +130,209 @@ struct SecretDetail: View {
 
     private var approvals: some View {
         let entries = model.approvals(for: secret)
-        return Section("Freigegebene Befehle") {
+        return Pane(title: "Darf es benutzen") {
             if entries.isEmpty {
-                Text("Noch keiner. Will dein Agent dieses Secret benutzen, fragt Touch ID dich zuerst.")
+                Text("Noch kein Befehl. Will dein Agent dieses Secret benutzen, fragt Touch ID dich zuerst.")
                     .foregroundStyle(.secondary)
             }
             ForEach(entries) { entry in
-                HStack(alignment: .firstTextBaseline, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(entry.argv.joined(separator: " "))
-                            .font(.callout.monospaced()).lineLimit(3).textSelection(.enabled)
-                        Text((entry.cwd as NSString).abbreviatingWithTildeInPath)
-                            .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    }
-                    Spacer(minLength: 0)
-                    Button("Entziehen") { Task { await model.forget(entry) } }
-                        .controlSize(.small).disabled(model.busy)
-                        .accessibilityLabel("Freigabe entziehen: \(entry.argv.joined(separator: " "))")
-                }
-                .padding(.vertical, 6)
+                ApprovalRow(entry: entry)
                 if entry != entries.last { Divider() }
             }
         }
     }
 
     private var runs: some View {
-        let entries = Array(model.runs(of: secret).prefix(8))
-        return Section("Zuletzt benutzt") {
+        let entries = Run.grouped(model.runs(of: secret)).prefix(6)
+        return Pane(title: "Zuletzt benutzt") {
             if entries.isEmpty { Text("Noch nie.").foregroundStyle(.secondary) }
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 20, verticalSpacing: 8) {
-                ForEach(entries) { entry in
-                    GridRow {
-                        Text(((entry.programPath ?? "Unbekannt") as NSString).lastPathComponent)
-                            .font(.callout.monospaced())
-                        Text(entry.exitCode == 0 ? "erfolgreich" : entry.exitCode.map { "Fehler \($0)" } ?? "abgebrochen")
-                            .foregroundStyle(entry.exitCode == 0 ? .secondary : .primary)
-                        Text(entry.time.relative).foregroundStyle(.secondary)
+            ForEach(entries) { run in
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Image(systemName: run.succeeded ? "checkmark.circle.fill" : "xmark.circle.fill")
+                        .foregroundStyle(run.succeeded ? .green : .red)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(run.count > 1 ? "\(run.program) (\(run.count)-mal)" : run.program)
+                            .fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                        Text("\(run.outcome), \(run.time.relative)").font(.callout).foregroundStyle(.secondary)
                     }
                 }
+                .accessibilityElement(children: .combine)
             }
         }
     }
 
     private var facts: some View {
-        Section("Angaben") {
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 20, verticalSpacing: 8) {
-                if !secret.requestedPermissions.isEmpty {
-                    fact("Angeforderte Rechte", secret.requestedPermissions.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator: "\n"))
-                }
-                if let owner = secret.resourceOwner { fact("Besitzer", owner) }
-                if let note = secret.note, !note.isEmpty { fact("Notiz", note) }
+        Pane(title: "Angaben") {
+            HStack(alignment: .top, spacing: 36) {
                 fact("Angelegt", secret.createdAt.day)
-                if let expiry = secret.expiresAt { fact("Ablauf", expiry.day) }
+                fact("Läuft ab", secret.expiresAt?.day ?? "Nie")
+                if let owner = secret.resourceOwner { fact("Besitzer", owner) }
+                if !secret.requestedPermissions.isEmpty {
+                    fact("Angeforderte Rechte", secret.requestedPermissions.sorted { $0.key < $1.key }
+                        .map { "\($0.key): \($0.value)" }.joined(separator: "\n"))
+                }
             }
         }
     }
 
     private func fact(_ label: String, _ value: String) -> some View {
-        GridRow {
-            Text(label).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(.callout).foregroundStyle(.secondary)
             Text(value).textSelection(.enabled)
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
-private struct Section<Content: View>: View {
-    let title: String
-    let content: Content
-
-    init(_ title: String, @ViewBuilder content: () -> Content) {
-        self.title = title
-        self.content = content()
-    }
+/// Shows the project and moves the secret to another one.
+private struct ProjectMenu: View {
+    @Environment(VaultModel.self) private var model
+    let secret: Secret
+    @State private var naming = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
-            content
+        Menu {
+            ProjectChoices(secret: secret) { naming = true }
+        } label: {
+            Label(secret.project ?? "Projekt zuordnen", systemImage: "folder")
         }
+        .menuStyle(.button).buttonStyle(QuietButtonStyle()).fixedSize()
+        .accessibilityLabel(secret.project.map { "Projekt \($0)" } ?? "Projekt zuordnen")
+        .modifier(ProjectPrompt(title: "Neues Projekt", shown: $naming) { name in
+            await model.update(secret, project: name)
+        })
     }
 }
 
-/// The masked value. While the clipboard holds it, the bar drains until it is cleared.
-private struct ValueBar: View {
+struct ProjectChoices: View {
     @Environment(VaultModel.self) private var model
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let secret: Secret
+    let create: () -> Void
+
+    var body: some View {
+        ForEach(model.projects, id: \.self) { project in
+            Toggle(project, isOn: Binding(
+                get: { secret.project == project },
+                set: { on in Task { await model.update(secret, project: on ? project : "") } }))
+        }
+        if !model.projects.isEmpty { Divider() }
+        Button("Neues Projekt …", action: create)
+    }
+}
+
+struct PlaceChoices: View {
+    @Environment(VaultModel.self) private var model
     let secret: Secret
 
-    private var copied: Copied? { model.copied?.name == secret.name ? model.copied : nil }
+    var body: some View {
+        ForEach(Place.allCases, id: \.self) { environment in
+            Toggle(environment.name, isOn: Binding(
+                get: { secret.environment == environment },
+                set: { on in Task { await model.update(secret, environment: .some(on ? environment : nil)) } }))
+        }
+    }
+}
+
+/// Asks for the name of a project.
+struct ProjectPrompt: ViewModifier {
+    let title: String
+    @Binding var shown: Bool
+    var start = ""
+    let done: (String) async -> Void
+    @State private var name = ""
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: shown) { if shown { name = start } }
+            .alert(title, isPresented: $shown) {
+                TextField("Name", text: $name)
+                Button("Sichern") { Task { await done(name) } }
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || name.count > 40)
+                Button("Abbrechen", role: .cancel) {}
+            }
+    }
+}
+
+/// The note turns into a text field when clicked.
+private struct NoteLine: View {
+    @Environment(VaultModel.self) private var model
+    let secret: Secret
+    @State private var draft: String?
+    @FocusState private var editing: Bool
 
     var body: some View {
-        HStack(spacing: 14) {
-            Group {
-                if let copied {
-                    TimelineView(.periodic(from: copied.start, by: 1)) { context in
-                        let left = max(0, Int(copied.end.timeIntervalSince(context.date).rounded(.up)))
-                        Text("In der Zwischenablage, wird in \(left) s geleert").monospacedDigit()
-                    }
-                } else {
-                    Text(String(repeating: "•", count: 24)).foregroundStyle(.secondary).kerning(1.5)
-                        .accessibilityLabel("Wert verborgen")
-                }
+        if let draft {
+            TextField("Notiz", text: Binding(get: { draft }, set: { self.draft = String($0.prefix(200)) }))
+                .textFieldStyle(.plain).focused($editing)
+                .padding(.horizontal, 12).frame(minHeight: 28)
+                .background(.primary.opacity(0.07), in: .capsule)
+                .overlay(Capsule().strokeBorder(.tint, lineWidth: 2))
+                .onAppear { editing = true }
+                .onSubmit(save)
+                .onExitCommand { self.draft = nil }
+                .onChange(of: editing) { if !editing { save() } }
+        } else {
+            Button { draft = secret.note ?? "" } label: {
+                Text(secret.note ?? "Notiz hinzufügen")
+                    .foregroundStyle(secret.note == nil ? .secondary : .primary)
+                    .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                    .contentShape(.rect)
             }
-            .lineLimit(1)
+            .buttonStyle(.plain).help("Notiz bearbeiten")
+        }
+    }
+
+    private func save() {
+        guard let text = draft else { return }
+        draft = nil
+        if text != secret.note ?? "" { Task { await model.update(secret, note: text) } }
+    }
+}
+
+private struct ApprovalRow: View {
+    @Environment(VaultModel.self) private var model
+    let entry: Approval
+
+    private var command: String { entry.argv.joined(separator: " ") }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(command).font(.callout.monospaced().weight(.medium)).lineLimit(3).textSelection(.enabled)
+                Text((entry.cwd as NSString).abbreviatingWithTildeInPath)
+                    .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }
             Spacer(minLength: 0)
-            Button("Kopieren") { Task { await model.copy(secret) } }
-                .buttonStyle(.borderedProminent).tint(.accentFill).controlSize(.large)
+            Button("Entziehen") { Task { await model.forget(entry) } }
+                .buttonStyle(QuietButtonStyle())
                 .disabled(model.busy)
-                .help("Fragt nach Touch ID (⇧⌘C)")
+                .accessibilityLabel("Freigabe entziehen: \(command)")
         }
-        .padding(.leading, 16)
-        .padding([.vertical, .trailing], 10)
-        .background(alignment: .leading) {
-            if let copied, !reduceMotion {
-                TimelineView(.animation(minimumInterval: 1 / 30)) { context in
-                    let total = copied.end.timeIntervalSince(copied.start)
-                    let left = max(0, copied.end.timeIntervalSince(context.date))
-                    Rectangle().fill(Color.accent.opacity(0.16))
-                        .scaleEffect(x: left / total, anchor: .leading)
-                }
+    }
+}
+
+/// The same command run several times in a row counts as one line.
+private struct Run: Identifiable {
+    let id: UUID
+    let program: String
+    let exitCode: Int?
+    let time: Date
+    var count = 1
+
+    var succeeded: Bool { exitCode == 0 }
+    var outcome: String {
+        exitCode == 0 ? "erfolgreich" : exitCode.map { "Fehler \($0)" } ?? "abgebrochen"
+    }
+
+    static func grouped(_ entries: [Activity]) -> [Run] {
+        entries.reduce(into: []) { runs, entry in
+            let program = ((entry.programPath ?? "Unbekannt") as NSString).lastPathComponent
+            if let last = runs.last, last.program == program, last.exitCode == entry.exitCode {
+                runs[runs.count - 1].count += 1
+            } else {
+                runs.append(Run(id: entry.id, program: program, exitCode: entry.exitCode, time: entry.time))
             }
         }
-        .background(.quaternary.opacity(0.5))
-        .clipShape(.rect(cornerRadius: 10))
-        .animation(.easeOut(duration: 0.2), value: copied)
     }
 }

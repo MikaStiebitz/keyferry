@@ -2,18 +2,29 @@ import SwiftUI
 
 struct VaultView: View {
     @Environment(VaultModel.self) private var model
+    @Environment(AppLock.self) private var lock
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("collapsed") private var collapsed = ""
+    @AppStorage("opened") private var opened = ""
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var renaming: String?
 
     var body: some View {
         @Bindable var model = model
         Group {
-            switch model.phase {
-            case .loading: Color.clear
-            case .offline: OfflineView()
-            case .broken(let reason): OfflineView(reason: reason)
-            case .ready: split
+            if lock.locked {
+                LockedView()
+            } else {
+                switch model.phase {
+                case .loading: Color.clear
+                case .offline: OfflineView()
+                case .broken(let reason): OfflineView(reason: reason)
+                case .ready: split
+                }
             }
         }
+        .containerBackground(for: .window) { WindowGlass(tint: lock.locked ? .accentFill : model.tint) }
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .task(id: scenePhase) {
             // Agents add secrets and use them while the window is open.
             guard scenePhase == .active else { return }
@@ -35,17 +46,38 @@ struct VaultView: View {
     private var split: some View {
         @Bindable var model = model
         return NavigationSplitView {
-            List(model.visible, selection: $model.pane) { secret in
-                SecretRow(secret: secret).tag(VaultModel.Pane.secret(secret.id))
+            List(selection: $model.pane) {
+                let groups = Dictionary(grouping: model.visible, by: \.project)
+                ForEach(model.projects.filter { groups[$0] != nil }, id: \.self) { project in
+                    Section(isExpanded: expanded(project)) {
+                        rows(groups[project] ?? [])
+                    } header: {
+                        heading(project).contextMenu {
+                            Button("Projekt umbenennen …") { renaming = project }
+                        }
+                    }
+                }
+                if let rest = groups[nil] {
+                    if model.projects.isEmpty { rows(rest) } else { Section { rows(rest) } header: { heading("Ohne Projekt") } }
+                }
             }
-            .safeAreaPadding(.top, 6)
+            .listStyle(.sidebar)
+            .onChange(of: model.pane) { reveal() }
+            .scrollContentBackground(.hidden)
+            .modifier(ProjectPrompt(
+                title: "Projekt umbenennen",
+                shown: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
+                start: renaming ?? ""
+            ) { [renaming] name in
+                if let renaming { await model.rename(project: renaming, to: name) }
+            })
             .overlay {
                 if model.visible.isEmpty && !model.search.isEmpty {
                     ContentUnavailableView.search(text: model.search)
                 }
             }
             .searchable(text: $model.search, placement: .sidebar, prompt: "Suchen")
-            .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 340)
+            .navigationSplitViewColumnWidth(min: 230, ideal: 270, max: 340)
             .toolbar {
                 ToolbarItem {
                     Button("Neues Secret", systemImage: "plus") { model.pane = .new }
@@ -62,46 +94,144 @@ struct VaultView: View {
             }
         }
     }
+
+    private func expanded(_ project: String) -> Binding<Bool> {
+        var closed: Set<String> { Set(collapsed.split(separator: "\n").map(String.init)) }
+        return Binding {
+            // A search must not hide its results.
+            !model.search.isEmpty || !closed.contains(project)
+        } set: { open in
+            collapsed = (open ? closed.subtracting([project]) : closed.union([project])).joined(separator: "\n")
+        }
+    }
+
+    private func heading(_ text: String) -> some View {
+        Text(text).font(.callout.weight(.semibold)).foregroundStyle(Color.primary.opacity(0.72))
+    }
+
+    private var open: Set<String> { Set(opened.split(separator: "\n").map(String.init)) }
+
+    private func setOpen(_ shelf: Shelf, _ on: Bool) {
+        withAnimation(still ? nil : .smooth(duration: 0.22)) {
+            opened = (on ? open.union([shelf.id]) : open.subtracting([shelf.id])).sorted().joined(separator: "\n")
+        }
+    }
+
+    private func rows(_ secrets: [Secret]) -> some View {
+        ForEach(VaultModel.shelves(secrets)) { shelf in
+            if shelf.secrets.count == 1 {
+                SecretRow(secret: shelf.secrets[0]).tag(VaultModel.Pane.secret(shelf.secrets[0].id))
+            } else {
+                // A search must not hide its results.
+                let isOpen = open.contains(shelf.id) || !model.search.isEmpty
+                ShelfRow(shelf: shelf, open: isOpen, current: shelf.secrets.contains { $0.id == model.selected?.id }) {
+                    setOpen(shelf, !isOpen)
+                }
+                if isOpen {
+                    ForEach(shelf.secrets) { secret in
+                        SecretRow(secret: secret, inShelf: true).tag(VaultModel.Pane.secret(secret.id))
+                    }
+                }
+            }
+        }
+    }
+
+    /// A key that was just added or picked in the menu bar must not stay hidden in its folder.
+    private func reveal() {
+        guard let secret = model.selected else { return }
+        let neighbours = model.sorted.filter { $0.project == secret.project }
+        if let shelf = VaultModel.shelves(neighbours).first(where: { $0.secrets.contains(secret) }), shelf.secrets.count > 1 {
+            setOpen(shelf, true)
+        }
+    }
+}
+
+/// Stands for several keys of one provider and opens them on a click.
+private struct ShelfRow: View {
+    let shelf: Shelf
+    let open: Bool
+    /// Whether the current secret is in here. Matters while the folder is closed.
+    let current: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 11) {
+                ProviderTile(provider: shelf.kind)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(shelf.kind.brand).fontWeight(.medium).foregroundStyle(Color.primary).lineLimit(1)
+                    HStack(spacing: 5) {
+                        ForEach(places, id: \.self) { PlaceDot(environment: $0) }
+                        Text("\(shelf.secrets.count) Keys").padding(.leading, places.isEmpty ? 0 : 2)
+                    }
+                    .font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if shelf.secrets.contains(where: \.expiresSoon), !open {
+                    Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.secondary)
+                        .help("Ein Key läuft bald ab")
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(open ? 90 : 0))
+            }
+            .padding(.vertical, 5)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(
+            RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(current && !open ? 0.08 : 0)).padding(.horizontal, 10))
+        .accessibilityLabel("\(shelf.kind.brand), \(shelf.secrets.count) Keys")
+        .accessibilityValue(open ? "aufgeklappt" : "zugeklappt")
+    }
+
+    private var places: [Place] { Place.allCases.filter { place in shelf.secrets.contains { $0.environment == place } } }
 }
 
 private struct SecretRow: View {
+    @Environment(VaultModel.self) private var model
     let secret: Secret
+    /// Below its provider, a key only has to say how it differs from its neighbours.
+    var inShelf = false
+    @State private var naming = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(secret.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                Text(secret.providerName).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            if let days = secret.daysLeft, days <= 14 {
-                ExpiryLabel(days: days, short: true)
+        HStack(spacing: 11) {
+            if inShelf {
+                Group { if let environment = secret.environment { PlaceDot(environment: environment) } }.frame(width: 32)
+                VStack(alignment: .leading, spacing: 1) {
+                    title(secret.environment?.name ?? secret.name)
+                    Group {
+                        if secret.expiresSoon, let days = secret.daysLeft {
+                            ExpiryLabel(days: days)
+                        } else {
+                            Text(secret.environment == nil ? secret.kind.name : secret.name).truncationMode(.middle)
+                        }
+                    }
+                    .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                }
+            } else {
+                ProviderTile(provider: secret.kind)
+                VStack(alignment: .leading, spacing: 1) {
+                    title(secret.name)
+                    SecretStatus(secret: secret)
+                }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, inShelf ? 2 : 5)
         .accessibilityElement(children: .combine)
-    }
-}
-
-struct ExpiryLabel: View {
-    let days: Int
-    var short = false
-
-    var body: some View {
-        Text(text)
-            .font(short ? .callout.monospacedDigit() : .body)
-            .foregroundStyle(days <= 0 ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-            .fontWeight(days <= 3 ? .semibold : .regular)
-    }
-
-    private var text: String {
-        switch (days, short) {
-        case (...0, _): "abgelaufen"
-        case (1, true): "1 Tag"
-        case (_, true): "\(days) Tage"
-        case (1, false): "läuft morgen ab"
-        case (_, false): "läuft in \(days) Tagen ab"
+        .contextMenu {
+            Button("Kopieren") { Task { await model.copy(secret) } }
+            Menu("Projekt") { ProjectChoices(secret: secret) { naming = true } }
+            Menu("Umgebung") { PlaceChoices(secret: secret) }
         }
+        .modifier(ProjectPrompt(title: "Neues Projekt", shown: $naming) { name in
+            await model.update(secret, project: name)
+        })
+    }
+
+    private func title(_ text: String) -> some View {
+        Text(text).fontWeight(.medium).foregroundStyle(Color.primary).lineLimit(1).truncationMode(.middle)
     }
 }
 
@@ -113,8 +243,9 @@ private struct EmptyVault: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
+            AppIcon()
             VStack(alignment: .leading, spacing: 6) {
-                Text("Dein Tresor ist leer").font(.title2.weight(.semibold))
+                Text("Dein Tresor ist leer").font(.system(size: 26, weight: .semibold, design: .rounded))
                 Text("Lass deinen Agenten den ersten Token holen. Sag ihm zum Beispiel:")
                     .foregroundStyle(.secondary)
             }
@@ -122,21 +253,30 @@ private struct EmptyVault: View {
                 .textSelection(.enabled)
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
+                .pane()
             HStack(spacing: 12) {
                 Button(copied ? "Kopiert" : "Satz kopieren") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(prompt, forType: .string)
                     copied = true
                 }
-                .buttonStyle(.borderedProminent).tint(.accentFill)
-                Button("Selbst eines anlegen") { model.pane = .new }
+                .buttonStyle(.glassProminent).tint(.accentFill)
+                Button("Selbst eines anlegen") { model.pane = .new }.buttonStyle(QuietButtonStyle())
             }
             .controlSize(.large)
         }
-        .frame(maxWidth: 420)
+        .frame(maxWidth: 440)
+        .toolbar(removing: .title)
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct AppIcon: View {
+    var body: some View {
+        Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 96, height: 96)
+            .shadow(color: .accentFill.opacity(0.35), radius: 18, y: 8)
+            .accessibilityHidden(true)
     }
 }
 
@@ -148,18 +288,19 @@ private struct OfflineView: View {
 
     var body: some View {
         VStack(spacing: 14) {
+            AppIcon()
             if installed {
                 Text(reason == nil ? "Keyferry läuft nicht" : "Der Tresor lässt sich nicht öffnen")
                     .font(.title2.weight(.semibold))
                 Text(reason ?? "Der Tresor öffnet sich, sobald der Hintergrunddienst läuft.")
                     .foregroundStyle(.secondary)
                 Button(reason == nil ? "Starten" : "Neu starten") { Task { await model.startDaemon() } }
-                    .buttonStyle(.borderedProminent).tint(.accentFill).controlSize(.large)
+                    .buttonStyle(.glassProminent).tint(.accentFill).controlSize(.large)
                 Text("Hilft das nicht, führe im Terminal `keyferry doctor` aus.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
                 Text("Keyferry ist nicht installiert").font(.title2.weight(.semibold))
-                Text("Führe im Projektordner `scripts/install.sh` aus.")
+                Text("Führe die Installation noch einmal aus.")
                     .foregroundStyle(.secondary)
             }
         }
