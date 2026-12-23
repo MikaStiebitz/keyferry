@@ -13,7 +13,7 @@ Then it is your turn: create the key, copy it, paste it into the chat. Stop doin
 
 <img src="assets/problem.svg" width="100%" alt="Today your agent fills in the setup in the browser and stops at the token page: I can't handle secrets, please do this step yourself. With Keyferry you click Generate token, the token goes into the vault, and the agent carries on with only its name.">
 
-**[Install in one line](#install)** · [How it works](#how-it-works) · [Security](#security)
+**[Download for Mac](https://github.com/MikaStiebitz/keyferry/releases/latest/download/Keyferry.zip)** · [Website](https://keyferry.vercel.app) · [How it works](#how-it-works) · [Security](#security)
 
 </div>
 
@@ -21,7 +21,7 @@ Then it is your turn: create the key, copy it, paste it into the chat. Stop doin
 
 <div align="center">
 
-<img src="assets/demo.gif" width="800" alt="A Stripe key is pasted. Keyferry recognizes the provider and the environment and suggests a name. The key lands in the Shop project under Stripe and is copied for 30 seconds.">
+<img src="assets/demo.gif" width="800" alt="A Stripe key is pasted. Keyferry recognizes the provider and the environment and suggests a name. An expiry date is picked in the calendar. The key lands in the Shop project under Stripe and is copied for 30 seconds.">
 
 </div>
 
@@ -43,11 +43,17 @@ If a key shows up in the output, the agent reads `[keyferry:stripe-live-shop]` i
 
 You need a Mac with Apple silicon, macOS 26 and Google Chrome.
 
+**[Download Keyferry](https://github.com/MikaStiebitz/keyferry/releases/latest/download/Keyferry.zip)**, open the app and click “Install”. Apple has not checked this version yet, so macOS blocks the first start. You can allow it under System Settings, Privacy & Security, “Open Anyway”.
+
+**Or in one line,** without that detour:
+
 ```bash
 curl -fsSL https://github.com/MikaStiebitz/keyferry/releases/latest/download/install.sh | bash
 ```
 
-Then start a new agent session. That's it. The script puts the app in `~/Applications`, starts the background service and sets up Claude Code and Codex, whichever it finds. `keyferry doctor` shows whether everything is running.
+Then start a new agent session. That's it. Both ways put the app in `~/Applications`, start the background service and set up Claude Code and Codex, whichever they find. The app asks once whether it should open only with Touch ID. `keyferry doctor` shows whether everything is running.
+
+You do not install the Chrome extension yourself. When your agent requests a GitHub token, Keyferry opens Chrome with a profile of its own, and the extension is already in it. Your everyday Chrome stays as it is.
 
 **Or let your agent do it.** Send it this:
 
@@ -96,6 +102,10 @@ If you have an Apple certificate, the script signs with it. Without one, as with
 
 > Set `stripe-test-shop` from Keyferry as `STRIPE_API_KEY` in the GitHub Actions secrets of this repo.
 
+**A key can expire on an exact day.** Pick it in the calendar, or let your agent set it. After that day no command gets the key any more. For GitHub tokens the date also applies at GitHub.
+
+> Get a GitHub token for the release work. It should expire on March 31.
+
 **When you need a key yourself,** copy it from the key icon in the menu bar. The clipboard is empty again after 30 seconds.
 
 ### Sorted by project, provider and environment
@@ -111,7 +121,7 @@ Your agent sees both. For the shop it takes the shop's Stripe key, and it takes 
 
 ### Appearance and app lock
 
-Press <kbd>⌘</kbd><kbd>,</kbd> to choose light or dark and to set the color and translucency of the glass. You can also turn on the app lock there: the vault then opens only with Touch ID or your Mac password, and closes by itself after a few minutes.
+Press <kbd>⌘</kbd><kbd>,</kbd> to choose light or dark and to set the color and translucency of the glass. The app lock is there too, if you said no to it at the first start: the vault then opens only with Touch ID or your Mac password, and closes by itself after a few minutes.
 
 ### Make it a rule for a project
 
@@ -186,6 +196,7 @@ The last test goes the whole way: a real Chrome without a window, a copy of the 
 | `app/` | Vault app (SwiftUI) |
 | `extension/` | Chrome extension that takes the token |
 | `skills/keyferry/` | Instructions for agents |
+| `site/` | [Website](https://keyferry.vercel.app), plain HTML |
 | `docs/design.md` | Structure and security rules |
 
 **New icon:** edit `assets/Keyferry.icon` in Icon Composer, then run
@@ -194,7 +205,7 @@ The last test goes the whole way: a real Chrome without a window, a copy of the 
 xcrun actool assets/Keyferry.icon --compile app/Resources --app-icon Keyferry --platform macosx --minimum-deployment-target 26.0 --output-partial-info-plist /dev/null
 ```
 
-**Release:** a tag like `v0.1.0` builds the package with GitHub Actions and attaches it to the release. By hand it is `scripts/package.sh ADDRESS`.
+**Release:** a tag like `v0.1.0` builds the package with GitHub Actions and attaches it to the release. By hand it is `scripts/package.sh ADDRESS`. With a Developer ID certificate and `KEYFERRY_NOTARY_PROFILE`, the script also has Apple check the app.
 
 ## Contribute
 

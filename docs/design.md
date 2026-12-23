@@ -49,7 +49,7 @@ In addition:
 
 If the human closes the window, the request counts as cancelled.
 
-1. The MCP tool `request_github_token` takes a name, permissions, a lifetime (1 to 366 days, 30 by default) and optionally a description and an owner.
+1. The MCP tool `request_github_token` takes a name, permissions, a lifetime (1 to 366 days, 30 by default, or an exact last day) and optionally a description and an owner.
 2. The daemon creates a request with a random ID (valid for 15 minutes, only one at a time) and starts Chrome with its own profile and `--remote-debugging-pipe`. Through this private pipe it loads the extension and opens `https://github.com/settings/personal-access-tokens/new?...`.
 3. The human signs in, picks the repositories and clicks “Generate token”.
 4. The content script sees the token through a MutationObserver, hides it everywhere in the DOM at once and sends it through the service worker to the native host and the daemon.
