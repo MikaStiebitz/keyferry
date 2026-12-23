@@ -6,6 +6,7 @@ The app shows the lines of every newer version before you update.
 
 - Your agent can request a key from **any website**, not only from GitHub. Keyferry opens the page, fills in the form, and takes the key from the page, your clipboard or a downloaded key file.
 - Apple keys (`.p8`) go straight into the vault, together with their key ID and issuer ID.
+- Programs that read a key only from a file get one that exists only in memory, and only while the command runs.
 - Installing also adds a rule for Claude Code and Codex, so they use Keyferry for every key, in all projects.
 - Keyferry tells you about new versions at the top right, shows what changed and updates with one click.
 - The download is a normal Mac installer window, and the app now lives in your Applications folder.
