@@ -124,8 +124,12 @@ pub struct Redactor {
 }
 
 impl Redactor {
-    pub fn new(secrets: &[Arc<Secret>]) -> Result<Self> {
-        Self::from_values(secrets.iter().map(|secret| {
+    pub fn new<'a>(secrets: impl IntoIterator<Item = &'a Arc<Secret>>) -> Result<Self> {
+        // A reference is not the secret it points to.
+        let stored = secrets
+            .into_iter()
+            .filter(|secret| secret.metadata.source.is_none());
+        Self::from_values(stored.map(|secret| {
             (
                 secret.metadata.name.as_str(),
                 secret.value.expose().as_bytes(),

@@ -8,6 +8,7 @@ mod daemon;
 mod detect;
 mod github;
 mod keychain;
+mod manager;
 mod mcp;
 mod native_host;
 mod paths;
@@ -31,6 +32,7 @@ const HELP: &str = "Keyferry: Secrets für KI-Agenten, ohne dass die KI sie sieh
 Secrets
   keyferry list               Secrets auflisten
   keyferry add <name>         Secret anlegen, Wert kommt aus der Standardeingabe
+                              (--project <name> ordnet es einem Projekt zu)
   keyferry copy <name>        Secret für 30 Sekunden in die Zwischenablage kopieren
   keyferry remove <name>      Secret entfernen
 
@@ -56,7 +58,8 @@ fn list(request: &str, key: &str, empty: &str) -> Result<()> {
         for entry in entries {
             if let Some(name) = entry["name"].as_str() {
                 println!(
-                    "{name}\tAblauf: {}",
+                    "{name}\tProjekt: {}\tAblauf: {}",
+                    entry["project"].as_str().unwrap_or("keins"),
                     entry["expires_at"].as_str().unwrap_or("nie")
                 );
             } else {
@@ -78,7 +81,7 @@ fn list(request: &str, key: &str, empty: &str) -> Result<()> {
     Ok(())
 }
 
-fn add(name: &str) -> Result<()> {
+fn add(name: &str, project: Option<&str>) -> Result<()> {
     ensure!(
         !io::stdin().is_terminal(),
         "Der Wert kommt aus der Standardeingabe, zum Beispiel: pbpaste | keyferry add {name}"
@@ -93,6 +96,7 @@ fn add(name: &str) -> Result<()> {
         r#type: &'static str,
         name: &'a str,
         value: &'a str,
+        project: Option<&'a str>,
     }
     let mut payload = Zeroizing::new(Vec::with_capacity(value.len() * 2 + 128));
     serde_json::to_writer(
@@ -101,6 +105,7 @@ fn add(name: &str) -> Result<()> {
             r#type: "Add",
             name,
             value: &value,
+            project,
         },
     )?;
     client::parse(&client::exchange(&payload)?)?;
@@ -143,7 +148,8 @@ fn execute() -> Result<()> {
         ["doctor"] => {
             ensure!(setup::doctor()?, "Nicht alles ist in Ordnung");
         }
-        ["add", name] => return add(name),
+        ["add", name] => return add(name, None),
+        ["add", name, "--project", project] => return add(name, Some(project)),
         ["copy", name] => {
             let reply = client::request(json!({"type": "Copy", "name": name}))?;
             println!(

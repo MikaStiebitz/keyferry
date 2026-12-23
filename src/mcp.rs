@@ -31,6 +31,8 @@ struct TokenParams {
     description: Option<String>,
     /// User or organization that owns the repositories. Default: the user's own account.
     resource_owner: Option<String>,
+    /// Project the token belongs to, for example the name of the repository. Reuse a project name from list_secrets if one fits.
+    project: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -98,6 +100,7 @@ impl Keyferry {
                     "expires_in_days": p.expires_in_days,
                     "description": p.description,
                     "resource_owner": p.resource_owner,
+                    "project": p.project,
                 }),
             ))
         })

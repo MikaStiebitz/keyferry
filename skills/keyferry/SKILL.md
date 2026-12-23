@@ -9,8 +9,8 @@ Keyferry keeps the user's secrets in a local vault. You work with names such as 
 
 ## Workflow
 
-1. **Look first.** Call `list_secrets`. Reuse a secret that fits the service and the rights you need.
-2. **Nothing fits, and it is GitHub:** call `request_github_token` with the narrowest permissions and a short lifetime. Tell the user that a Chrome window opened and that they need to choose the repositories and click "Generate token". Then call `list_secrets` with `wait_for_request`; repeat while the status is `pending`.
+1. **Look first.** Call `list_secrets`. Reuse a secret that fits the service, the rights you need and the project you work in: `project` groups secrets, and a secret of another project is not yours to use unless the user says so. Several keys of one service differ in `environment` (`development`, `test`, `staging`, `production`): take the one the task names, otherwise the least critical, and never pick `production` on your own.
+2. **Nothing fits, and it is GitHub:** call `request_github_token` with the narrowest permissions and a short lifetime, and set `project`. Tell the user that a Chrome window opened and that they need to choose the repositories and click "Generate token". Then call `list_secrets` with `wait_for_request`; repeat while the status is `pending`.
 3. **Nothing fits, and it is another service:** ask the user to add it in the Keyferry app (⌘N) and to tell you the name. Say which rights the key needs. Do not ask for the value in chat.
 4. **Use it.** Call `run_with_secrets` and map the environment variable the program reads to the secret's name.
 

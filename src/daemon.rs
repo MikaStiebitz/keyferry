@@ -27,8 +27,9 @@ use crate::{
     chrome::Chrome,
     clipboard::{self, Clipboard},
     detect,
-    github::{TokenRequest, valid_name, valid_note, valid_value},
+    github::{TokenRequest, clean_project, valid_name, valid_note, valid_value},
     keychain::{load_or_create, random_id},
+    manager,
     paths::Paths,
     peer::{PeerAuthenticator, parent_pid},
     process,
@@ -36,7 +37,7 @@ use crate::{
     redact::Redactor,
     runner::Prepared,
     secret::SecretValue,
-    vault::{Secret, SecretMetadata, Vault, now},
+    vault::{Environment, Secret, SecretMetadata, Vault, now},
 };
 
 const REQUEST_LIFETIME: Duration = Duration::from_secs(15 * 60);
@@ -95,13 +96,14 @@ pub fn serve(paths: Paths) -> Result<()> {
     unsafe { libc::umask(0o077) };
     let _lock = paths.lock()?;
     let key = load_or_create(&paths.vault)?;
+    let audit = Audit::open(&paths.audit, key.clone())?;
     let daemon = Arc::new(Daemon {
         vault: Mutex::new(Vault::open(paths.vault.clone(), key)?),
         auth: PeerAuthenticator::own_requirement()?,
         approver: make_approver(&paths)?,
         approval_gate: Mutex::new(()),
         running: RwLock::new(()),
-        audit: Audit::open(&paths.audit)?,
+        audit,
         capture: Mutex::new(CaptureState::default()),
         clipboard: Mutex::new(Clipboard::default()),
         changed: Condvar::new(),
@@ -219,8 +221,9 @@ impl Daemon {
         Ok(())
     }
 
-    fn request_token(&self, token: TokenRequest) -> Result<Vec<u8>> {
+    fn request_token(&self, mut token: TokenRequest) -> Result<Vec<u8>> {
         let url = token.url()?;
+        token.project = clean_project(token.project)?;
         let mut state = self.capture.lock().unwrap();
         self.refresh(&mut state)?;
         ensure!(
@@ -352,6 +355,9 @@ impl Daemon {
                 requested_permissions: open.token.permissions.clone(),
                 resource_owner: open.token.resource_owner.clone(),
                 note: Some(open.token.description.clone()).filter(|note| !note.is_empty()),
+                project: open.token.project.clone(),
+                environment: None,
+                source: None,
             },
             value,
         };
@@ -385,7 +391,7 @@ impl Daemon {
         };
         ensure!(!process::stopping(), "Daemon wird beendet");
         ensure!(!process::hung_up(stream.as_raw_fd()), "Anfrage beendet");
-        let (mut approval, reason, names, audit_program, approval_redactor) = {
+        let (stored, mut approval, reason, names, audit_program, approval_redactor) = {
             let vault = self.vault.lock().unwrap();
             let selected = prepared.select(&vault)?;
             let approval = prepared.approval(&selected);
@@ -402,7 +408,7 @@ impl Daemon {
             let redactor = Redactor::new(vault.secrets())?;
             let program = redactor.text(&prepared.program.to_string_lossy());
             let reason = needs_prompt.then(|| prepared.reason(&selected, &approval));
-            (approval, reason, names, program, redactor)
+            (selected, approval, reason, names, program, redactor)
         };
         let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
         let argv_sha256 = prepared.argv_hash();
@@ -425,12 +431,17 @@ impl Daemon {
             return Err(anyhow!("Freigabe abgelehnt"));
         }
         drop(approval_redactor);
+        // Outside of every lock: the password manager may ask the user first.
+        let live = stored
+            .iter()
+            .map(|(_, secret)| Ok((Arc::clone(secret), self.live(secret)?)))
+            .collect::<Result<Vec<_>>>()?;
         let _running = self.running.read().unwrap();
         ensure!(!process::stopping(), "Daemon wird beendet");
         ensure!(!process::hung_up(stream.as_raw_fd()), "Anfrage beendet");
         let (running, redactor) = {
             let mut vault = self.vault.lock().unwrap();
-            let selected = prepared.select(&vault)?;
+            let mut selected = prepared.select(&vault)?;
             ensure!(
                 selected
                     .iter()
@@ -451,7 +462,18 @@ impl Daemon {
                     "Freigabe wurde gelöscht"
                 );
             }
-            let redactor = Redactor::new(vault.secrets())?;
+            for (_, secret) in &mut selected {
+                *secret = live
+                    .iter()
+                    .find(|(stored, _)| Arc::ptr_eq(stored, secret))
+                    .map(|(_, live)| Arc::clone(live))
+                    .ok_or_else(|| anyhow!("Secret wurde geändert"))?;
+            }
+            let known = vault
+                .secrets()
+                .iter()
+                .chain(live.iter().map(|(_, live)| live));
+            let redactor = Redactor::new(known)?;
             // Without a working log nothing starts.
             audit(Event::Started, None)?;
             (prepared.start(&selected)?, redactor)
@@ -493,10 +515,13 @@ impl Daemon {
         value: SecretValue,
         days: Option<u16>,
         note: String,
+        project: Option<String>,
+        environment: Option<Environment>,
     ) -> Result<Vec<u8>> {
         ensure!(valid_name(&name), "Ungültiger Secret-Name");
         ensure!(valid_note(&note), "Ungültige Notiz");
-        let (value, provider) = checked(value)?;
+        let project = clean_project(project)?;
+        let (value, provider, source) = self.accept(value)?;
         let created_at = now();
         let secret = Secret {
             metadata: SecretMetadata {
@@ -508,6 +533,9 @@ impl Daemon {
                 requested_permissions: Default::default(),
                 resource_owner: None,
                 note: Some(note).filter(|note| !note.is_empty()),
+                project,
+                environment,
+                source,
             },
             value,
         };
@@ -517,18 +545,66 @@ impl Daemon {
     }
 
     fn replace(&self, name: &str, value: SecretValue, days: Option<u16>) -> Result<Vec<u8>> {
-        let (value, provider) = checked(value)?;
-        let mut metadata = self.find(name)?.metadata.clone();
+        let (value, provider, source) = self.accept(value)?;
+        let found = self.find(name)?;
+        let mut metadata = found.metadata.clone();
         metadata.expires_at = expiry(now(), days)?;
         metadata.provider = provider.into();
+        metadata.source = source;
         self.confirm(name, "durch einen neuen Wert ersetzen")?;
-        let id = metadata.id.clone();
         self.vault
             .lock()
             .unwrap()
-            .replace(&id, Secret { metadata, value })?;
+            .replace(&found, Secret { metadata, value })?;
         self.audit.log_named(Event::Replaced, name);
         Ok(ok_response())
+    }
+
+    fn update(
+        &self,
+        name: &str,
+        note: String,
+        project: Option<String>,
+        environment: Option<Environment>,
+    ) -> Result<Vec<u8>> {
+        ensure!(valid_note(&note), "Ungültige Notiz");
+        let project = clean_project(project)?;
+        let found = self.find(name)?;
+        let mut metadata = found.metadata.clone();
+        metadata.note = Some(note).filter(|note| !note.is_empty());
+        metadata.project = project;
+        metadata.environment = environment;
+        let value = SecretValue::new(Zeroizing::new(found.value.expose().to_owned()));
+        self.vault
+            .lock()
+            .unwrap()
+            .replace(&found, Secret { metadata, value })?;
+        self.audit.log_named(Event::Updated, name);
+        Ok(ok_response())
+    }
+
+    /// What goes into the vault, the service it belongs to, and where the value stays.
+    fn accept(&self, value: SecretValue) -> Result<(SecretValue, &'static str, Option<String>)> {
+        let text = value.expose().trim();
+        if !manager::is_reference(text) {
+            let (value, provider) = checked(value)?;
+            return Ok((value, provider, None));
+        }
+        // Fetching once shows right away whether the reference works.
+        let (_, provider) = checked(manager::fetch(text, &self.paths)?)?;
+        let reference = SecretValue::new(Zeroizing::new(text.to_owned()));
+        Ok((reference, provider, Some(manager::SOURCE.into())))
+    }
+
+    /// The secret with its real value. Takes as long as the password manager does.
+    fn live(&self, secret: &Arc<Secret>) -> Result<Arc<Secret>> {
+        if secret.metadata.source.is_none() {
+            return Ok(Arc::clone(secret));
+        }
+        let (value, _) = checked(manager::fetch(secret.value.expose(), &self.paths)?)?;
+        let mut metadata = secret.metadata.clone();
+        metadata.source = None;
+        Ok(Arc::new(Secret { metadata, value }))
     }
 
     fn copy(&self, name: &str) -> Result<Vec<u8>> {
@@ -536,6 +612,7 @@ impl Daemon {
         self.confirm(name, "in die Zwischenablage kopieren")?;
         let secret = self.find(name)?;
         ensure!(secret.metadata.id == id, "Secret wurde geändert");
+        let secret = self.live(&secret)?;
         ensure!(
             self.clipboard
                 .lock()
@@ -574,6 +651,9 @@ impl Daemon {
                 requested_permissions: Default::default(),
                 resource_owner: None,
                 note: None,
+                project: None,
+                environment: None,
+                source: None,
             },
             value,
         };
@@ -614,7 +694,15 @@ impl Daemon {
                 value,
                 expires_in_days,
                 note,
-            } => self.add(name, value, expires_in_days, note),
+                project,
+                environment,
+            } => self.add(name, value, expires_in_days, note, project, environment),
+            Request::Update {
+                name,
+                note,
+                project,
+                environment,
+            } => self.update(&name, note, project, environment),
             Request::Replace {
                 name,
                 value,

@@ -25,6 +25,27 @@ const HEADER: usize = MAGIC.len() + 24;
 
 pub type Permissions = std::collections::BTreeMap<String, String>;
 
+/// Where a secret counts. Tells an agent which of several keys is the harmless one.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Environment {
+    Development,
+    Test,
+    Staging,
+    Production,
+}
+
+impl Environment {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Development => "Entwicklung",
+            Self::Test => "Test",
+            Self::Staging => "Staging",
+            Self::Production => "Produktion",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SecretMetadata {
     pub id: String,
@@ -40,6 +61,13 @@ pub struct SecretMetadata {
     pub resource_owner: Option<String>,
     #[serde(default)]
     pub note: Option<String>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub environment: Option<Environment>,
+    /// Set when the value stays in a password manager and `value` only refers to it.
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 /// Whole seconds keep the timestamps readable for every client.
@@ -189,12 +217,13 @@ impl Vault {
     }
 
     /// Keeps the id, so approvals for this secret stay valid.
-    pub fn replace(&mut self, id: &str, secret: Secret) -> Result<()> {
+    /// Refuses if `old` is no longer what the vault holds.
+    pub fn replace(&mut self, old: &Arc<Secret>, secret: Secret) -> Result<()> {
         let index = self
             .secrets
             .iter()
-            .position(|entry| entry.metadata.id == id)
-            .ok_or_else(|| anyhow!("Secret wurde entfernt"))?;
+            .position(|entry| Arc::ptr_eq(entry, old))
+            .ok_or_else(|| anyhow!("Secret wurde inzwischen geändert oder entfernt"))?;
         let mut next = self.secrets.clone();
         next[index] = Arc::new(secret);
         self.persist(&next, &self.approvals.clone())?;
@@ -318,6 +347,9 @@ mod tests {
                 requested_permissions: Permissions::new(),
                 resource_owner: None,
                 note: None,
+                project: None,
+                environment: None,
+                source: None,
             },
             value: serde_json::from_str("\"private-value\"").unwrap(),
         }

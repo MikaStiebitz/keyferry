@@ -243,6 +243,8 @@ struct Options {
     from: PathBuf,
     claude: bool,
     codex: bool,
+    /// Without a named agent, set up every one that is installed.
+    find_agents: bool,
     allow_adhoc: bool,
     launchd: bool,
 }
@@ -257,6 +259,8 @@ fn options(arguments: &[&str]) -> Result<Options> {
         from: PathBuf::new(),
         claude: false,
         codex: false,
+        // Tests must never touch the real settings of the agents.
+        find_agents: !cfg!(feature = "testing"),
         allow_adhoc: false,
         launchd: with_launchd(arguments),
     };
@@ -271,14 +275,16 @@ fn options(arguments: &[&str]) -> Result<Options> {
             }
             "--claude" => options.claude = true,
             "--codex" => options.codex = true,
+            "--no-agents" => options.find_agents = false,
             "--allow-adhoc" => options.allow_adhoc = true,
             "--no-launchd" if cfg!(feature = "testing") => (),
             other => bail!("Unbekannte Option: {other}"),
         }
     }
+    options.find_agents &= !options.claude && !options.codex;
     ensure!(
         options.from.join("extension/manifest.json").is_file(),
-        "Bitte über scripts/install.sh installieren"
+        "Bitte über das Installationsskript installieren"
     );
     Ok(options)
 }
@@ -349,7 +355,7 @@ pub fn setup(arguments: &[&str]) -> Result<()> {
         (options.claude, "claude", "Claude Code", &home.claude_skill),
         (options.codex, "codex", "Codex", &home.codex_skill),
     ] {
-        if wanted {
+        if wanted || (options.find_agents && installed(client)) {
             write(&target.join("SKILL.md"), &skill, 0o644)?;
             register(client, &binary)?;
             println!("✓ {name} kennt Keyferry (MCP-Server und Skill). Neue Sitzungen benutzen es.");
@@ -372,10 +378,12 @@ fn replaceable(link: &Path, binary: &Path) -> bool {
     }
 }
 
+fn installed(client: &str) -> bool {
+    quiet(Command::new(client).arg("--version"))
+}
+
 fn register(client: &str, binary: &Path) -> Result<()> {
-    if !quiet(Command::new(client).arg("--version")) {
-        bail!("{client} wurde nicht gefunden");
-    }
+    ensure!(installed(client), "{client} wurde nicht gefunden");
     let scope: &[&str] = if client == "claude" {
         &["--scope", "user"]
     } else {
@@ -467,6 +475,7 @@ pub fn uninstall(arguments: &[&str]) -> Result<()> {
             &paths.vault,
             &paths.chrome_profile,
             &paths.audit,
+            &paths.audit.with_extension("jsonl"),
             &paths.config,
         ] {
             remove(path)?;
@@ -486,13 +495,17 @@ pub fn doctor() -> Result<bool> {
     let home = Home::new(&paths)?;
     let binary = paths.installed_binary();
     let manifest = fs::read_to_string(host_manifest(&paths)).unwrap_or_default();
-    let reinstall = "scripts/install.sh erneut ausführen";
+    let reinstall = "Installation erneut ausführen";
     let checks = [
         ("Programm installiert", binary.is_file(), reinstall),
         (
             "Programm signiert",
-            signed_by_developer(&binary),
-            "Apple-Entwicklerzertifikat in Xcode anlegen, dann neu installieren",
+            quiet(
+                Command::new("/usr/bin/codesign")
+                    .args(["--verify", "--strict"])
+                    .arg(&binary),
+            ),
+            reinstall,
         ),
         (
             "Chrome-Erweiterung installiert",

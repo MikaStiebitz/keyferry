@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::{RawValue, to_raw_value};
 use zeroize::Zeroizing;
 
-use crate::{client, detect, secret::SecretValue};
+use crate::{client, detect, manager, secret::SecretValue};
 
 const ALLOWED: &[&str] = &[
     "Status",
@@ -20,6 +20,7 @@ const ALLOWED: &[&str] = &[
     "History",
     "Add",
     "Replace",
+    "Update",
     "Copy",
     "Remove",
     "ForgetApproval",
@@ -84,9 +85,12 @@ fn answer(request: &RawValue) -> Result<Box<RawValue>> {
     let kind: Kind = serde_json::from_str(request.get()).map_err(|_| invalid())?;
     if kind.r#type == "Detect" {
         let Detect { value } = serde_json::from_str(request.get()).map_err(|_| invalid())?;
-        return Ok(to_raw_value(
-            &serde_json::json!({"provider": detect::identify(value.expose())}),
-        )?);
+        let provider = if manager::is_reference(value.expose().trim()) {
+            Some(manager::SOURCE)
+        } else {
+            detect::identify(value.expose())
+        };
+        return Ok(to_raw_value(&serde_json::json!({"provider": provider}))?);
     }
     ensure!(ALLOWED.contains(&kind.r#type.as_str()), "Ungültige Anfrage");
     let reply = client::exchange(request.get().as_bytes())?;

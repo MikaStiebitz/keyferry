@@ -158,7 +158,13 @@ impl Prepared {
     pub fn reason(&self, selected: &Selection, approval: &Approval) -> String {
         let bindings = selected
             .iter()
-            .map(|(variable, secret)| format!("„{}“ (als {variable})", secret.metadata.name))
+            .map(|(variable, secret)| {
+                let place = secret
+                    .metadata
+                    .environment
+                    .map_or(String::new(), |place| format!("{}, ", place.label()));
+                format!("„{}“ ({place}als {variable})", secret.metadata.name)
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let program = quote(&self.program.to_string_lossy());
@@ -482,7 +488,7 @@ mod tests {
             base: base.to_owned(),
             vault: base.join("vault.bin"),
             socket: base.join("daemon.sock"),
-            audit: base.join("audit.jsonl"),
+            audit: base.join("audit.log"),
             config: base.join("config.json"),
             chrome_profile: base.join("chrome-profile"),
             extension: base.join("extension"),
@@ -510,6 +516,9 @@ mod tests {
                     requested_permissions: Default::default(),
                     resource_owner: None,
                     note: None,
+                    project: None,
+                    environment: None,
+                    source: None,
                 },
                 value: serde_json::from_str(r#""fixture-secret""#).unwrap(),
             })

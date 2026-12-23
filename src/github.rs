@@ -30,6 +30,7 @@ pub struct TokenRequest {
     #[serde(default)]
     pub description: String,
     pub resource_owner: Option<String>,
+    pub project: Option<String>,
 }
 
 impl TokenRequest {
@@ -85,6 +86,20 @@ pub fn valid_note(text: &str) -> bool {
             char.is_control()
                 || matches!(char, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
+}
+
+/// Names of projects follow the user's spelling. Blank means none.
+pub fn clean_project(project: Option<String>) -> Result<Option<String>> {
+    let project = project
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
+    ensure!(
+        project
+            .as_ref()
+            .is_none_or(|text| text.chars().count() <= 40 && valid_note(text)),
+        "Ungültiger Projektname"
+    );
+    Ok(project)
 }
 
 pub fn valid_name(name: &str) -> bool {

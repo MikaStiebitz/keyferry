@@ -5,7 +5,7 @@ use std::{
     ptr,
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use core_foundation::{
     base::TCFType, data::CFData, dictionary::CFDictionary, string::CFString, url::CFURL,
 };
@@ -114,14 +114,22 @@ pub fn parent_pid(pid: libc::pid_t) -> Result<libc::pid_t> {
 }
 
 pub fn verify_chrome(path: &Path) -> Result<()> {
+    verify(
+        path,
+        true,
+        r#"anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV" and identifier "com.google.Chrome""#,
+    )
+    .context("Chrome-Code-Signatur wurde abgelehnt")
+}
+
+/// Checks that a program carries the signature of the given developer.
+pub fn verify(path: &Path, bundle: bool, requirement: &str) -> Result<()> {
     let url =
-        CFURL::from_path(path, true).ok_or_else(|| anyhow::anyhow!("Ungültiger Chrome-Pfad"))?;
+        CFURL::from_path(path, bundle).ok_or_else(|| anyhow::anyhow!("Ungültiger Programmpfad"))?;
     let code = Owned::create(|out| unsafe {
         SecStaticCodeCreateWithPath(url.as_concrete_TypeRef(), 0, out)
     })?;
-    let text = CFString::new(
-        r#"anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV" and identifier "com.google.Chrome""#,
-    );
+    let text = CFString::new(requirement);
     let requirement = Owned::create(|out| unsafe {
         SecRequirementCreateWithString(text.as_concrete_TypeRef(), 0, out)
     })?;
@@ -129,10 +137,7 @@ pub fn verify_chrome(path: &Path) -> Result<()> {
     // The signed main executable is what we start and what the kernel checks.
     let status =
         unsafe { SecStaticCodeCheckValidity(code.0, kSecCSDoNotValidateResources, requirement.0) };
-    ensure!(
-        status == 0,
-        "Chrome-Code-Signatur wurde abgelehnt ({status})"
-    );
+    ensure!(status == 0, "Signatur passt nicht ({status})");
     Ok(())
 }
 

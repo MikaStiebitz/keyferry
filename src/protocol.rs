@@ -15,7 +15,7 @@ use crate::{
     github::TokenRequest,
     process,
     secret::SecretValue,
-    vault::{Approval, Permissions, SecretMetadata},
+    vault::{Approval, Environment, Permissions, SecretMetadata},
 };
 
 pub const MAX_FRAME: usize = 1024 * 1024;
@@ -71,6 +71,15 @@ pub enum Request {
         expires_in_days: Option<u16>,
         #[serde(default)]
         note: String,
+        project: Option<String>,
+        environment: Option<Environment>,
+    },
+    /// Changes what is written on a secret, never the secret itself.
+    Update {
+        name: String,
+        note: String,
+        project: Option<String>,
+        environment: Option<Environment>,
     },
     Replace {
         name: String,

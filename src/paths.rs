@@ -76,7 +76,7 @@ impl Paths {
         Ok(Self {
             vault: base.join("vault.bin"),
             socket,
-            audit: base.join("audit.jsonl"),
+            audit: base.join("audit.log"),
             config: base.join("config.json"),
             chrome_profile: base.join("chrome-profile"),
             extension: base.join("extension"),

@@ -361,7 +361,7 @@ fn own_secrets_can_be_added_replaced_and_copied_without_showing_a_value() {
     assert_eq!(events.len(), 3);
     assert_eq!(events[0]["event"], "approval_removed");
     assert_eq!(events[1]["event"], "copied");
-    for file in ["audit.jsonl", "vault.bin", "test-approvals.log"] {
+    for file in ["audit.log", "vault.bin", "test-approvals.log"] {
         let bytes = fs::read(fixture.path().join(file)).unwrap();
         // The script above names the value on purpose; the log must redact it.
         assert!(
@@ -387,6 +387,66 @@ fn denied_copy_replace_and_remove_change_nothing() {
         );
     }
     assert_eq!(fixture.request(json!({"type": "List"})), before);
+}
+
+#[test]
+fn linked_secret_stays_in_the_password_manager() {
+    const VALUE: &str = "sk_test_aB3dE5gH7jK9mN2pQ4rS";
+    const REFERENCE: &str = "op://Arbeit/Stripe/key";
+    let fixture = Fixture::start("allow");
+    let op = fixture.path().join("op");
+    let script = |body: &str| {
+        fs::write(&op, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&op, fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    script("echo geheim >&2; exit 1");
+    let add = json!({"type": "Add", "name": "stripe-shop", "value": REFERENCE, "project": " Shop ", "environment": "production"});
+    let failed = fixture.request(add.clone());
+    assert!(failed["error"].as_str().unwrap().contains("1Password"));
+    assert!(!failed.to_string().contains("geheim"));
+    script(&format!(
+        "[ \"$*\" = 'read --no-newline {REFERENCE}' ] && printf %s {VALUE}"
+    ));
+    assert_eq!(fixture.request(add), json!({"ok": true}));
+    let list = fixture.request(json!({"type": "List"}));
+    let entry = &list["secrets"][0];
+    assert_eq!(entry["provider"], "stripe-test");
+    assert_eq!(entry["project"], "Shop");
+    assert_eq!(entry["source"], "1password");
+    assert_eq!(entry["environment"], "production");
+    assert!(!list.to_string().contains("op://"));
+
+    let run = json!({
+        "type": "Run", "argv": ["/usr/bin/printenv", "KEY"],
+        "env": {"KEY": "stripe-shop"}, "cwd": fixture.path(), "timeout_secs": 5,
+    });
+    let result = fixture.request(run.clone());
+    assert_eq!(result["stdout"], "[keyferry:stripe-shop]\n", "{result}");
+    let approvals = fixture.approvals();
+    assert_eq!(approvals.len(), 1);
+    assert!(approvals[0].contains("(Produktion, als KEY)"));
+
+    // Notes and projects change without touching value or approvals.
+    let update = json!({"type": "Update", "name": "stripe-shop", "note": "Kasse", "project": ""});
+    assert_eq!(fixture.request(update), json!({"ok": true}));
+    let list = fixture.request(json!({"type": "List"}));
+    assert_eq!(list["secrets"][0]["project"], Value::Null);
+    assert_eq!(list["secrets"][0]["note"], "Kasse");
+    assert_eq!(fixture.request(run.clone())["exit_code"], 0);
+    assert_eq!(fixture.approvals().len(), 1);
+
+    script("exit 1");
+    assert!(fixture.request(run)["error"].is_string());
+    for file in ["vault.bin", "audit.log"] {
+        let bytes = fs::read(fixture.path().join(file)).unwrap();
+        for text in [VALUE, REFERENCE, "stripe-shop", "Kasse"] {
+            assert!(
+                !bytes
+                    .windows(text.len())
+                    .any(|part| part == text.as_bytes())
+            );
+        }
+    }
 }
 
 #[test]
@@ -426,11 +486,8 @@ fn caches_exact_command_and_redacts_values() {
     );
     assert_eq!(fixture.approvals().len(), 3);
 
-    let audit = fs::read_to_string(fixture.path().join("audit.jsonl")).unwrap();
-    let events = audit
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .collect::<Vec<_>>();
+    let history = fixture.request(json!({"type": "History", "limit": 100}));
+    let events = history["history"].as_array().unwrap();
     assert_eq!(
         events
             .iter()
@@ -438,7 +495,9 @@ fn caches_exact_command_and_redacts_values() {
             .count(),
         4
     );
-    assert!(!audit.contains("printf"));
+    assert!(!history.to_string().contains("printf"));
+    let audit = fs::read_to_string(fixture.path().join("audit.log")).unwrap();
+    assert!(!audit.contains("event") && !audit.contains("test-token"));
     assert_no_plaintext(fixture.path());
     assert_eq!(
         fixture.request(json!({"type": "ClearApprovals"})),

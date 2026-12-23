@@ -54,6 +54,26 @@ const RULES: &[(&str, &str)] = &[
     ("sentry", r"sntr[yu]s_[A-Za-z0-9+/=_\-]{40,}"),
     ("groq", r"gsk_[A-Za-z0-9]{50,}"),
     ("replicate", r"r8_[A-Za-z0-9]{37}"),
+    ("airtable", r"pat[A-Za-z0-9]{14}\.[a-f0-9]{64}"),
+    ("atlassian", r"ATATT3[A-Za-z0-9_\-=]{60,}"),
+    ("docker", r"dckr_(?:pat|oat)_[A-Za-z0-9_\-]{20,}"),
+    ("doppler", r"dp\.(?:pt|st|ct|sa)\.[A-Za-z0-9_.\-]{40,}"),
+    ("elevenlabs", r"sk_[a-f0-9]{48}"),
+    (
+        "flyio",
+        r"fo1_[A-Za-z0-9_\-]{43}|fm[12][ar]?_[A-Za-z0-9+/=_\-]{60,}",
+    ),
+    ("hubspot", r"pat-(?:na|eu)\d-[a-f0-9\-]{36}"),
+    ("mapbox", r"sk\.eyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,}"),
+    ("neon", r"napi_[A-Za-z0-9]{60,}"),
+    ("perplexity", r"pplx-[A-Za-z0-9]{40,}"),
+    (
+        "planetscale",
+        r"pscale_(?:tkn|pw|oauth)_[A-Za-z0-9_.=\-]{32,}",
+    ),
+    ("pypi", r"pypi-AgE[A-Za-z0-9_\-]{50,}"),
+    ("render", r"rnd_[A-Za-z0-9]{28,}"),
+    ("xai", r"xai-[A-Za-z0-9]{70,}"),
     ("tailscale", r"tskey-[a-z]+-[A-Za-z0-9\-]{20,}"),
     (
         "jwt",
@@ -97,7 +117,31 @@ fn label(bytes: &[u8]) -> Option<&'static str> {
 
 /// The provider whose format the whole value has.
 pub fn identify(value: &str) -> Option<&'static str> {
-    label(value.trim().as_bytes())
+    let value = value.trim();
+    match label(value.as_bytes())? {
+        "database-url" => Some(database(value)),
+        label => Some(label),
+    }
+}
+
+/// Database addresses name the service in their host or scheme.
+fn database(url: &str) -> &'static str {
+    let host = url.rsplit('@').next().unwrap_or(url);
+    let host = host.split(['/', '?', ':']).next().unwrap_or(host);
+    let at = |domain: &str| host.ends_with(domain);
+    if at(".supabase.co") || at(".supabase.com") {
+        "supabase"
+    } else if at(".neon.tech") {
+        "neon"
+    } else if at(".psdb.cloud") {
+        "planetscale"
+    } else if url.starts_with("mongodb") {
+        "mongodb"
+    } else if url.starts_with("redis") {
+        "redis"
+    } else {
+        "database-url"
+    }
 }
 
 /// Everything in `input` that looks like a secret, in no particular order.
@@ -159,6 +203,23 @@ mod tests {
             ("supabase", format!("sbp_{}", h(40))),
             ("telegram", format!("123456789:AA{}", x(33))),
             ("linear", format!("lin_api_{}", x(40))),
+            ("airtable", format!("pat{}.{}", x(14), h(64))),
+            ("atlassian", format!("ATATT3{}", x(180))),
+            ("docker", format!("dckr_pat_{}", x(27))),
+            ("doppler", format!("dp.pt.{}", x(43))),
+            ("elevenlabs", format!("sk_{}", h(48))),
+            ("flyio", format!("fo1_{}", x(43))),
+            (
+                "hubspot",
+                "pat-".to_owned() + "eu1-0a1b2c3d-4e5f-0a1b-2c3d-4e5f0a1b2c3d",
+            ),
+            ("mapbox", format!("sk.eyJ{}.{}", x(60), x(22))),
+            ("neon", format!("napi_{}", x(64))),
+            ("perplexity", format!("pplx-{}", x(48))),
+            ("planetscale", format!("pscale_pw_{}", x(43))),
+            ("pypi", format!("pypi-AgE{}", x(150))),
+            ("render", format!("rnd_{}", x(28))),
+            ("xai", format!("xai-{}", x(80))),
             ("jwt", format!("eyJ{}.eyJ{}.{}", x(20), x(40), x(43))),
             (
                 "database-url",
@@ -185,6 +246,25 @@ mod tests {
                     .any(|(range, label)| label == provider && range == (7..7 + value.len())),
                 "{provider}"
             );
+        }
+    }
+
+    #[test]
+    fn names_the_service_behind_a_database_address() {
+        for (address, provider) in [
+            (
+                "postgres://u:geheim-1@db.abc.supabase.co:5432/x",
+                "supabase",
+            ),
+            ("postgres://u:geheim-1@ep-a.eu.neon.tech/x", "neon"),
+            ("mongodb+srv://u:geheim-1@c.mongodb.net/x", "mongodb"),
+            ("rediss://u:geheim-1@cache.example.com", "redis"),
+            (
+                "postgres://u:geheim-1@example.com/supabase.co",
+                "database-url",
+            ),
+        ] {
+            assert_eq!(identify(address), Some(provider), "{address}");
         }
     }
 
