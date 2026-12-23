@@ -1,24 +1,14 @@
-# Builds the package for a tag like v0.1.0 and attaches it to the release.
+# Runs the install command of a new release on a fresh Mac. scripts/release.sh publishes it.
 name: Release
 on:
-  push:
-    tags: ["v*"]
-permissions:
-  contents: write
+  release:
+    types: [published]
+permissions: {}
 jobs:
-  package:
-    runs-on: macos-26
-    steps:
-      - uses: actions/checkout@v4
-      - run: scripts/package.sh "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
-      - run: gh release create "$GITHUB_REF_NAME" target/package/* --generate-notes
-        env:
-          GH_TOKEN: ${{ github.token }}
-
-  # Runs the published install command on a fresh Mac.
   install:
-    needs: package
     runs-on: macos-26
     steps:
       - run: curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/install.sh" | bash
       - run: '"$HOME/Library/Application Support/Keyferry/bin/keyferry" doctor'
+      - name: Apple has checked the app
+        run: spctl --assess --type execute -vv /Applications/Keyferry.app

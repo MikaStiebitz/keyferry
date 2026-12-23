@@ -1,46 +1,80 @@
 #!/bin/bash
 # Builds a package that installs without Xcode and Rust.
 #   scripts/package.sh <address the package will be downloaded from>
-# Upload both files from target/package to that address.
+# Upload all files from target/package to that address.
 #
-# With KEYFERRY_NOTARY_PROFILE it signs with a Developer ID and has Apple check the app, so it
-# opens without a warning. The profile comes from: xcrun notarytool store-credentials
+# With KEYFERRY_TEAM (the ID of a paid Apple developer team) the app is signed with a Developer ID
+# and checked by Apple, so it opens without a warning. That goes through Xcode, which only has to be
+# signed in to the team: no certificate, password or API key needed.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 address="${1:?The address is missing, for example https://example.com/keyferry}"
 out="$repo/target/package"
-name="Keyferry.zip"
-
+work="$repo/target/signing"
 app="$repo/target/stage/Keyferry.app"
-notary="${KEYFERRY_NOTARY_PROFILE:-}"
-zip() { rm -f "$2"; ditto -c -k --norsrc --noextattr --keepParent "$1" "$2"; }
+team="${KEYFERRY_TEAM:-}"
 
-# Without a profile it is signed without a certificate, so no name ends up in the package.
-identity=-
-if [[ -n "$notary" ]]; then
-  identity="$(security find-identity -v -p codesigning | sed -nE 's/^ *[0-9]+\) ([0-9A-F]{40}) "Developer ID Application.*/\1/p' | head -n 1)"
-  [[ -n "$identity" ]] || { echo "✗ There is no Developer ID Application certificate in the keychain." >&2; exit 1; }
-fi
+# Signed without a certificate, so no name ends up in it. Xcode replaces that signature below.
 export RUSTFLAGS="--remap-path-prefix=$HOME=/build"
-KEYFERRY_BUILD_ONLY=1 KEYFERRY_SIGN_IDENTITY="$identity" "$repo/scripts/install.sh"
+KEYFERRY_BUILD_ONLY=1 KEYFERRY_SIGN_IDENTITY=- "$repo/scripts/install.sh"
 if grep -rlF "$HOME" "$repo/target/stage"; then
   echo "✗ These files contain the path of your home folder." >&2
   exit 1
 fi
 
+if [[ -n "$team" ]]; then
+  rm -rf "$work"
+  archive="$work/Keyferry.xcarchive"
+  mkdir -p "$archive/Products/Applications"
+  ditto "$app" "$archive/Products/Applications/Keyferry.app"
+  value() { plutil -extract "$1" raw "$app/Contents/Info.plist"; }
+  plist() { plutil "$@" >/dev/null; }
+  info="$archive/Info.plist"
+  plist -create xml1 "$info"
+  plist -insert ArchiveVersion -integer 2 "$info"
+  plist -insert Name -string Keyferry "$info"
+  plist -insert SchemeName -string Keyferry "$info"
+  plist -insert CreationDate -date "$(date -u +%FT%TZ)" "$info"
+  plist -insert ApplicationProperties -dictionary "$info"
+  plist -insert ApplicationProperties.ApplicationPath -string Applications/Keyferry.app "$info"
+  plist -insert ApplicationProperties.Architectures -json "[\"$(uname -m)\"]" "$info"
+  plist -insert ApplicationProperties.CFBundleIdentifier -string "$(value CFBundleIdentifier)" "$info"
+  plist -insert ApplicationProperties.CFBundleShortVersionString -string "$(value CFBundleShortVersionString)" "$info"
+  plist -insert ApplicationProperties.CFBundleVersion -string "$(value CFBundleVersion)" "$info"
+  plist -insert ApplicationProperties.SigningIdentity -string "Apple Development" "$info"
+  plist -insert ApplicationProperties.Team -string "$team" "$info"
+  options="$work/options.plist"
+  plist -create xml1 "$options"
+  plist -insert method -string developer-id "$options"
+  plist -insert destination -string upload "$options"
+  plist -insert signingStyle -string automatic "$options"
+  plist -insert teamID -string "$team" "$options"
+
+  echo "Sending the app to Apple …"
+  xcodebuild -exportArchive -archivePath "$archive" -exportPath "$work/upload" -exportOptionsPlist "$options" \
+    -allowProvisioningUpdates >"$work/upload.log" 2>&1 || { tail -n 20 "$work/upload.log" >&2; exit 1; }
+  echo "Apple is checking it. This takes minutes, for the first app of a team also hours."
+  until xcodebuild -exportNotarizedApp -archivePath "$archive" -exportPath "$work/checked" >"$work/check.log" 2>&1; do
+    grep -q "is processing" "$work/check.log" || { tail -n 20 "$work/check.log" >&2; exit 1; }
+    sleep 20
+  done
+  app="$work/checked/Keyferry.app"
+  xcrun stapler validate -q "$app"
+  spctl --assess --type execute "$app"
+fi
+
 rm -rf "$out"
 mkdir -p "$out"
-zip "$app" "$out/$name"
-if [[ -n "$notary" ]]; then
-  echo "Apple is checking the app …"
-  xcrun notarytool submit "$out/$name" --keychain-profile "$notary" --wait
-  xcrun stapler staple "$app"
-  spctl --assess --type execute "$app"
-  zip "$app" "$out/$name"
-fi
-sum="$(shasum -a 256 "$out/$name" | cut -d ' ' -f 1)"
-sed -e "s|@ADDRESS@|${address%/}|" -e "s|@NAME@|$name|g" -e "s|@SUM@|$sum|" -e "s|@ARCH@|$(uname -m)|g" \
+ditto -c -k --norsrc --noextattr --keepParent "$app" "$out/Keyferry.zip"
+
+# The window with the app and the Applications folder.
+tools="$repo/target/dmg-tools"
+[[ -x "$tools/bin/dmgbuild" ]] || { python3 -m venv "$tools" && "$tools/bin/pip" install --quiet --disable-pip-version-check dmgbuild==2.0.0; }
+"$tools/bin/dmgbuild" -s "$repo/assets/dmg/settings.py" -D "here=$repo/assets/dmg" -D "app=$app" Keyferry "$out/Keyferry.dmg" >/dev/null
+
+sum="$(shasum -a 256 "$out/Keyferry.zip" | cut -d ' ' -f 1)"
+sed -e "s|@ADDRESS@|${address%/}|" -e "s|@NAME@|Keyferry.zip|g" -e "s|@SUM@|$sum|" -e "s|@ARCH@|$(uname -m)|g" \
   "$repo/scripts/get.sh" > "$out/install.sh"
 echo "✓ Package: target/package"
 echo "  Install with: curl -fsSL ${address%/}/install.sh | bash"

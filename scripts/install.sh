@@ -29,7 +29,7 @@ cp -R "$repo/app/Resources/"* "$app/Contents/Resources/"
 
 identities="$(security find-identity -v -p codesigning)"
 find_identity() { sed -nE "s/^ *[0-9]+\) ([0-9A-F]{40}) \"$1.*/\1/p" <<<"$identities" | head -n 1; }
-identity="${KEYFERRY_SIGN_IDENTITY:-}"
+identity="${KEYFERRY_SIGN_IDENTITY:-}"  # "-" signs without a certificate.
 [[ -n "$identity" ]] || identity="$(find_identity 'Developer ID Application')"
 [[ -n "$identity" ]] || identity="$(find_identity 'Apple Development')"
 
