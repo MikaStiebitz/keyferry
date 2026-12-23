@@ -12,4 +12,4 @@ default_view = "icon-view"
 icon_size = 112
 text_size = 13
 icon_locations = {"Keyferry.app": (170, 190), "Applications": (490, 190)}
-hide_extensions = ["Keyferry.app"]
+# No hide_extensions: its Finder attribute on the app breaks the strict check of the signature.

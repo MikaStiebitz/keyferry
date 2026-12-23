@@ -4,7 +4,7 @@
 # Upload all files from target/package to that address.
 #
 # With KEYFERRY_TEAM (the ID of a paid Apple developer team) the app is signed with a Developer ID
-# and checked by Apple, so it opens without a warning. That goes through Xcode, which only has to be
+# and sent to Apple for a check, so it opens without a warning once that is done. That goes through Xcode, which only has to be
 # signed in to the team: no certificate, password or API key needed.
 set -euo pipefail
 
@@ -55,13 +55,23 @@ if [[ -n "$team" ]]; then
   xcodebuild -exportArchive -archivePath "$archive" -exportPath "$work/upload" -exportOptionsPlist "$options" \
     -allowProvisioningUpdates >"$work/upload.log" 2>&1 || { tail -n 20 "$work/upload.log" >&2; exit 1; }
   echo "Apple is checking it. This takes minutes, for the first app of a team also hours."
+  patience=$((SECONDS + 900))
   until xcodebuild -exportNotarizedApp -archivePath "$archive" -exportPath "$work/checked" >"$work/check.log" 2>&1; do
     grep -q "is processing" "$work/check.log" || { tail -n 20 "$work/check.log" >&2; exit 1; }
+    ((SECONDS < patience)) || break
     sleep 20
   done
-  app="$work/checked/Keyferry.app"
-  xcrun stapler validate -q "$app"
-  spctl --assess --type execute "$app"
+  if [[ -d "$work/checked/Keyferry.app" ]]; then
+    app="$work/checked/Keyferry.app"
+    xcrun stapler validate -q "$app"
+    spctl --assess --type execute "$app"
+  else
+    # Exactly the copy that Apple has. macOS asks Apple about it at the first start,
+    # so the warning goes away by itself as soon as the check is done.
+    echo "Apple is not done yet. The package contains the signed app that Apple is checking."
+    app="$(echo "$archive"/Submissions/*/Keyferry.app)"
+    codesign --verify --deep --strict "$app"
+  fi
 fi
 
 rm -rf "$out"

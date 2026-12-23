@@ -10,4 +10,4 @@ The app shows the lines of every newer version before you update.
 - Installing also adds a rule for Claude Code and Codex, so they use Keyferry for every key, in all projects.
 - Keyferry tells you about new versions at the top right, shows what changed and updates with one click.
 - The download is a normal Mac installer window, and the app now lives in your Applications folder.
-- Apple has checked the app, so it opens without a warning.
+- The app is signed with a Developer ID, so macOS and every update can tell who it comes from.

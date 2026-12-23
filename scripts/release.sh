@@ -1,5 +1,5 @@
 #!/bin/bash
-# Publishes the version in Cargo.toml: signed, checked by Apple, with its part of CHANGELOG.md.
+# Publishes the version in Cargo.toml: signed, sent to Apple for a check, with its part of CHANGELOG.md.
 # The app shows exactly these lines to everyone who has an older version.
 #   KEYFERRY_TEAM=<Apple developer team> scripts/release.sh
 set -euo pipefail
@@ -17,4 +17,7 @@ repository="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
 ! gh release view "v$version" >/dev/null 2>&1 || fail "Version $version is already out."
 
 scripts/package.sh "https://github.com/$repository/releases/download/v$version"
+[[ -d target/signing/checked ]] || notes+="
+
+Apple is still checking this version. Until that is done, macOS blocks the first start of a downloaded app. You can allow it under System Settings, Privacy & Security, “Open Anyway”. The install command works without that."
 gh release create "v$version" target/package/* --target "$(git rev-parse origin/main)" --title "Keyferry $version" --notes "$notes"
