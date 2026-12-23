@@ -12,7 +12,6 @@ fail() { echo "✗ $*" >&2; exit 1; }
 
 command -v cargo >/dev/null || fail "Rust is missing. Install it with: brew install rust"
 command -v swift >/dev/null || fail "Xcode or the Command Line Tools are missing."
-[[ -d "/Applications/Google Chrome.app" ]] || fail "Google Chrome is missing in /Applications."
 
 echo "Building Keyferry …"
 cargo build --release --quiet --manifest-path "$repo/Cargo.toml" --target-dir "$repo/target"

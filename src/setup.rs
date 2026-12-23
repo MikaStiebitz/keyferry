@@ -20,9 +20,8 @@ use serde_json::json;
 
 use crate::{
     approval::{ApprovalResult, make_approver, quote},
-    chrome, client,
-    everyday::Everyday,
-    keychain,
+    browser::{Browser, Choice},
+    chrome, client, keychain,
     native_host::{self, EXTENSION_ID},
     paths::Paths,
     peer,
@@ -608,7 +607,7 @@ pub fn uninstall(arguments: &[&str]) -> Result<()> {
     }
     remove(&home.claude_rule)?;
     set_section(&home.codex_rules, None)?;
-    Everyday::new(&paths)?.turn_off()?;
+    Choice::new(&paths)?.set(Browser::Default, &paths.installed_binary())?;
     if home
         .link
         .read_link()
@@ -675,9 +674,10 @@ pub fn doctor() -> Result<bool> {
             reinstall,
         ),
         (
-            "Google Chrome found",
-            peer::verify_chrome(Path::new(chrome::APP)).is_ok(),
-            "Install Google Chrome in /Applications",
+            "Browser found",
+            Choice::new(&paths)?.get() == Browser::Default
+                || peer::verify_chrome(Path::new(chrome::APP)).is_ok(),
+            "Install Google Chrome in /Applications, or choose your default browser in the settings",
         ),
         (
             "Daemon registered",

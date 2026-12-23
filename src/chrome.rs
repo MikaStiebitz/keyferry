@@ -64,7 +64,8 @@ impl Chrome {
         Ok(None)
     }
 
-    /// Chrome keeps running on macOS after its last window is closed.
+    /// Chrome keeps running on macOS after its last window is closed. A window
+    /// with nothing but empty tabs counts as closed: the page is gone.
     /// Asks at most once a second and says no when in doubt.
     pub fn without_window(&mut self) -> bool {
         if self
@@ -81,7 +82,15 @@ impl Chrome {
                     json!({"filter":[{"type":"page"}]}),
                     Duration::from_secs(1),
                 )
-                .is_ok_and(|reply| reply["targetInfos"].as_array().is_some_and(Vec::is_empty))
+                .is_ok_and(|reply| {
+                    reply["targetInfos"].as_array().is_some_and(|pages| {
+                        pages.iter().all(|page| {
+                            page["url"]
+                                .as_str()
+                                .is_some_and(|url| url.starts_with("chrome://new"))
+                        })
+                    })
+                })
         })
     }
 

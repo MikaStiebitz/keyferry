@@ -13,6 +13,7 @@ struct SecretDetail: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                if let request = model.request { RequestCard(request: request) }
                 card
                 if replacing { replaceForm }
                 Flow(spacing: 12) {

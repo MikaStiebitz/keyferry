@@ -137,6 +137,19 @@ pub fn is_key_file(text: &str) -> bool {
     text.contains("PRIVATE KEY-----") || detect::identify(text).is_some()
 }
 
+/// Whether copied text may be the new key. In doubt it is not: the user would be
+/// asked about everything they copy while a request is open.
+pub fn looks_like_key(text: &str) -> bool {
+    let text = text.trim();
+    is_key_file(text)
+        || (16..=8192).contains(&text.len())
+            && text.bytes().all(|byte| byte.is_ascii_graphic())
+            && !text.contains("://")
+            && !text.contains('@')
+            && text.bytes().any(|byte| byte.is_ascii_alphabetic())
+            && text.bytes().any(|byte| byte.is_ascii_digit())
+}
+
 /// The largest value the vault takes.
 pub const VALUE_MAX: usize = 64 * 1024;
 
@@ -197,5 +210,25 @@ mod tests {
         assert!(valid_issuer(request.issuer.as_deref().unwrap()));
         assert!(!valid_issuer("not an id"));
         assert!(!is_key_file("recovery codes: 1234 5678"));
+    }
+
+    #[test]
+    fn copied_text_is_a_key_or_not() {
+        for text in [
+            "aB3dE5gH7jK9mN2pQ4rS6tU8",
+            " 0f8fad5b-d9cb-469f-a165-70867728950e\n",
+            "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----",
+        ] {
+            assert!(looks_like_key(text), "{text}");
+        }
+        for text in [
+            "shop-deploy",
+            "Read and write access to 2 projects",
+            "https://example.com/settings/keys/12345",
+            "someone.with.a.long.name1@example.com",
+            "aB3dE5gH",
+        ] {
+            assert!(!looks_like_key(text), "{text}");
+        }
     }
 }

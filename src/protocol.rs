@@ -13,7 +13,7 @@ use time::OffsetDateTime;
 use zeroize::Zeroizing;
 
 use crate::{
-    everyday,
+    browser::Browser,
     github::TokenRequest,
     process,
     secret::SecretValue,
@@ -76,12 +76,21 @@ pub enum Request {
     },
     /// The extension introduces itself.
     Hello,
-    /// The everyday Chrome asks for the page to open.
+    /// The user's Chrome asks for the page to open.
     Claim,
-    /// Which Chrome requests open in.
+    /// Where requests open.
     Browser,
     SetBrowser {
-        everyday: bool,
+        browser: Browser,
+    },
+    /// What the user has to do right now, for the app.
+    OpenRequest,
+    /// The user hands over the key in the app.
+    Answer {
+        request_id: String,
+        value: SecretValue,
+        /// Name of the file that the value comes from.
+        file: Option<String>,
     },
     /// Apple's issuer ID. Commands need it next to the key, and it is no secret.
     CaptureIssuer {
@@ -157,7 +166,9 @@ pub enum CaptureStatus {
 impl CaptureStatus {
     pub fn message(self) -> &'static str {
         match self {
-            Self::Pending => "The request is open",
+            Self::Pending => {
+                "The request is open. If the user cannot find the page, send the same request again: that opens it again"
+            }
             Self::Stored => "Stored",
             Self::Expired => "The request has expired",
             Self::Cancelled => "The request was cancelled",
@@ -182,6 +193,19 @@ pub enum CaptureInfo<'a> {
         /// Regular expression for keys that can be recognized on a page.
         pattern: &'a str,
     },
+}
+
+/// A request as the user sees it in the app.
+#[derive(Serialize)]
+pub struct RequestInfo<'a> {
+    pub request_id: &'a str,
+    pub name: &'a str,
+    pub url: &'a str,
+    /// Set if nobody fills in the form for the user.
+    pub enter_by_hand: Option<&'a BTreeMap<String, String>>,
+    pub in_default_browser: bool,
+    #[serde(with = "time::serde::rfc3339")]
+    pub expires_at: OffsetDateTime,
 }
 
 #[derive(Serialize)]
@@ -223,6 +247,10 @@ pub enum Response<'a> {
         status: CaptureStatus,
         #[serde(with = "time::serde::rfc3339")]
         expires_at: OffsetDateTime,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        enter_by_hand: Option<&'a BTreeMap<String, String>>,
+        /// For the agent, because it depends on the browser.
+        next_step: &'static str,
     },
     CaptureStatus {
         status: CaptureStatus,
@@ -230,7 +258,7 @@ pub enum Response<'a> {
     },
     Hello {
         everyday: bool,
-        /// A request waits for the everyday Chrome.
+        /// A request waits for the user's Chrome.
         waiting: bool,
     },
     Claimed {
@@ -238,13 +266,18 @@ pub enum Response<'a> {
         url: &'a str,
     },
     Browser {
-        everyday: everyday::State,
+        browser: Browser,
+        /// The extension in the user's Chrome has answered.
+        connected: bool,
         /// The folder of the extension, for adding it by hand.
         extension: &'a Path,
         /// Opening it in Chrome makes the extension say hello.
         page: String,
     },
     CurrentCapture(Option<CaptureInfo<'a>>),
+    OpenRequest {
+        request: Option<RequestInfo<'a>>,
+    },
 }
 
 pub fn read_request(stream: &mut UnixStream) -> Result<Request> {

@@ -35,18 +35,18 @@ If a key shows up in the output, the agent reads `[keyferry:stripe-live-shop]` i
 
 | | GitHub | Any other website: Stripe, Cloudflare, Apple … |
 |---|---|---|
-| Opening the page and filling in the form | Your agent | Your agent, custom menus may be left to you |
+| Opening the page | Your agent, form filled in | Your agent. Chrome also fills in the form, in any other browser the app shows you what to enter |
 | Creating the key | You click “Generate token” | You check the form and click the button |
-| Storing it | Goes into the vault on its own | One click on “Save”. A downloaded key file goes in on its own |
+| Storing it | You copy the key and click “Save”. In Chrome it goes in on its own | You copy the key and click “Save”, or choose the downloaded key file |
 | Using it | Your agent, by name | Your agent, by name |
 
 If your agent creates a key itself, for example a signing key for your app, it stores the file straight in the vault and deletes it. You copy nothing.
 
-You sign in yourself, once per service, or not at all if you let Keyferry use [your everyday Chrome](#use-your-everyday-chrome). Keyferry never sees your password, and your agent never sees the page.
+The page opens in [your own browser](#which-browser), where you are usually signed in already. Keyferry never sees your password, and your agent never sees the page.
 
 ## Install
 
-You need a Mac with Apple silicon, macOS 26 and Google Chrome.
+You need a Mac with Apple silicon and macOS 26. Any browser will do.
 
 **[Download Keyferry](https://github.com/MikaStiebitz/keyferry/releases/latest/download/Keyferry.dmg)**, drag it into your Applications folder, open it and click “Install”. The app is signed, but Apple is still checking it. Until that is done, macOS blocks the first start: allow it under System Settings, Privacy & Security, “Open Anyway”.
 
@@ -56,18 +56,23 @@ You need a Mac with Apple silicon, macOS 26 and Google Chrome.
 curl -fsSL https://github.com/MikaStiebitz/keyferry/releases/latest/download/install.sh | bash
 ```
 
-Then start a new agent session. That's it. Both ways start the background service and set up Claude Code and Codex, whichever they find. The app asks once whether it should open only with Touch ID. `keyferry doctor` shows whether everything is running.
+Then start a new agent session. That's it. Both ways start the background service and set up Claude Code and Codex, whichever they find. The app asks once whether it should open only with Touch ID, and which browser you use. `keyferry doctor` shows whether everything is running.
 
-You do not install the Chrome extension yourself. When your agent requests a key, Keyferry opens Chrome with a profile of its own, and the extension is already in it. Your everyday Chrome stays as it is.
+### Which browser?
 
-### Use your everyday Chrome
+You choose once, and can change it in the settings under “Browser”.
 
-Keyferry's own Chrome knows none of your sign-ins, so you sign in there once per service. If you would rather use the Chrome in which you are signed in already, turn on “Use my everyday Chrome” in the app under Settings, Browser. Chrome then wants you to add the extension by hand, just once: turn on “Developer mode” on its extensions page, leave it on, and drag the folder onto it that the app shows you.
+| | Setup | Signing in | Filling in the form | Storing the key |
+|---|---|---|---|---|
+| **Your default browser** (Safari, Zen, Firefox, Arc …) | None | You usually are already | You. The app shows what to enter | Copy it, click “Save” |
+| **Chrome with the extension** | Add the extension once, by hand | You usually are already | Keyferry | On its own, or one click |
+| **A separate Chrome** | None | Once per service | Keyferry | On its own, or one click |
 
-- Keyferry only works in the tab it opens for a request, and in tabs opened from there. In all other tabs it does nothing. It closes only its own tabs.
-- Nothing is copied: no cookies, no passwords, no history.
-- Other extensions and AI agents that control the same Chrome can see a new key while the page shows it. In Keyferry's own Chrome there are none. That is why it stays the default.
-- If the extension does not answer within 25 seconds, Keyferry opens its own Chrome instead.
+- In your default browser Keyferry only opens the page. While a request is open, it notices when you copy something that looks like a key and asks whether to save it. Afterwards it empties the clipboard. Whatever password managers copy, it leaves alone.
+- In your Chrome, Keyferry works only in the tab it opens for a request, and in tabs opened from there. It copies no cookies, passwords or history.
+- In your own browser, other extensions, AI agents that control it and clipboard managers can see a new key. If that worries you, take the separate Chrome: it has nothing but Keyferry in it.
+
+**If something goes wrong,** Keyferry carries on. Lost the page? “Open Page” in the app or the menu bar brings it back, and so does your agent when it asks again. If the Chrome extension does not answer within 25 seconds, your default browser opens. Several agents can ask at once: their requests wait in line and open one after the other.
 
 **It works in all your projects.** The installation adds a short rule for your agents: use Keyferry for every key, never ask for one in the chat. For Claude Code it is the file `~/.claude/rules/keyferry.md`, for Codex a marked section in `~/.codex/AGENTS.md`. The rest of that file stays as it is, and `keyferry uninstall` takes both out again.
 

@@ -157,7 +157,18 @@ pub fn parse(reply: &[u8]) -> Result<Value> {
 
 /// For requests without a secret value; those go through `exchange`.
 pub fn request(request: Value) -> Result<Value> {
-    parse(&exchange(&serde_json::to_vec(&request)?)?)
+    // Only asks, so it can be sent again when the daemon restarts in between.
+    let harmless = matches!(request["type"].as_str(), Some("List" | "WaitRequest"));
+    let payload = serde_json::to_vec(&request)?;
+    let mut reply = exchange(&payload);
+    for _ in 0..2 {
+        if reply.is_ok() || !harmless || ORIGIN.get().is_none() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(500));
+        reply = exchange(&payload);
+    }
+    parse(&reply?)
 }
 
 #[derive(serde::Serialize)]

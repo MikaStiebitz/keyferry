@@ -182,7 +182,7 @@ fn store_file(p: &StoreParams) -> Result<Value> {
 #[tool_router]
 impl Keyferry {
     #[tool(
-        description = "Ask the user to create a GitHub token. Opens a Chrome window with GitHub's form filled in; the user signs in, picks the repositories and clicks \"Generate token\". Keyferry stores the token under `name` and never returns its value. Returns at once with a request_id: tell the user about the window, then call list_secrets with wait_for_request.",
+        description = "Ask the user to create a GitHub token. Opens GitHub's form, filled in, in the user's browser; the user picks the repositories, clicks \"Generate token\" and, depending on the browser, copies the token. Keyferry stores it under `name` and never returns its value. Returns at once with a request_id and a next_step that depends on the browser: follow it, then call list_secrets with wait_for_request.",
         annotations(
             title = "Request a GitHub token",
             read_only_hint = false,
@@ -209,7 +209,7 @@ impl Keyferry {
     }
 
     #[tool(
-        description = "Get a new key or token from the website of any service except GitHub, for example Stripe, Cloudflare, OpenAI or App Store Connect. Opens a Chrome window at `url` and fills in the form fields you name; the user signs in, checks the form and creates the key. Keyferry takes the key from the page, the clipboard or the downloaded key file and stores it under `name`. You never see the page or the value. Returns at once with a request_id: tell the user what to create, then call list_secrets with wait_for_request.",
+        description = "Get a new key or token from the website of any service except GitHub, for example Stripe, Cloudflare, OpenAI or App Store Connect. Opens `url` in the user's browser. Name the form fields in `fill`: Keyferry fills them in where it can, otherwise the reply lists them as enter_by_hand and you tell the user what to enter. The user creates the key, and Keyferry takes it from the page, the clipboard or the downloaded key file and stores it under `name`. You never see the page or the value. Returns at once with a request_id and a next_step that depends on the browser: follow it, then call list_secrets with wait_for_request.",
         annotations(
             title = "Request a key from a website",
             read_only_hint = false,

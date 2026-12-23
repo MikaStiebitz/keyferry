@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap, VecDeque},
     fs, io,
     os::{
         fd::AsRawFd,
@@ -25,10 +25,10 @@ use zeroize::Zeroizing;
 use crate::{
     approval::{ApprovalResult, Approver, make_approver, quote},
     audit::{Audit, Context, Event},
+    browser::{self, Browser, Choice},
     chrome::Chrome,
     clipboard::{self, Clipboard},
     date, detect,
-    everyday::{self, Everyday},
     github::{TokenRequest, clean_project, valid_name, valid_note, valid_value},
     keychain::{load_or_create, random_id},
     manager,
@@ -36,7 +36,7 @@ use crate::{
     paths::Paths,
     peer::{PeerAuthenticator, is_chrome, parent_pid},
     process,
-    protocol::{self, CaptureInfo, CaptureStatus, Request, Response, RunRequest},
+    protocol::{self, CaptureInfo, CaptureStatus, Request, RequestInfo, Response, RunRequest},
     redact::Redactor,
     runner::Prepared,
     secret::SecretValue,
@@ -47,15 +47,24 @@ use crate::{
 const REQUEST_LIFETIME: Duration = Duration::from_secs(15 * 60);
 /// Enough for a cold start of Chrome with many tabs.
 const CLAIM_TIMEOUT: Duration = Duration::from_secs(if cfg!(feature = "testing") { 4 } else { 25 });
+/// While an agent waits, its request stays open at least this much longer.
+const PATIENCE: Duration = Duration::from_secs(5 * 60);
+const QUEUE_LIMIT: usize = 8;
 const CLOSE_DELAY: Duration = Duration::from_secs(6);
 const CONNECTION_LIMIT: usize = 32;
 /// Shorter values would turn up in harmless output and could not be redacted.
 const VALUE_MIN: usize = 8;
 
+const BY_HAND: &str = "The page is open in the user's own browser, where Keyferry cannot fill in the form. Tell the user which values to enter (enter_by_hand), which button creates the key, and to copy the new key there. Keyferry notices that and asks whether to save it. A key that is downloaded as a file is chosen in the Keyferry app. Never ask for the key in the chat. Then call list_secrets with wait_for_request. If the user cannot find the page, send the same request again: that opens it again.";
+const FILLED_IN: &str = "The page is open in Chrome with the form filled in. Tell the user what to check and which button creates the key. Then call list_secrets with wait_for_request. If the user cannot find the page, send the same request again: that opens it again.";
+const QUEUED: &str = "Another request is still open. This one waits in line, and its page opens by itself as soon as the other one ends. The user can finish or cancel the other one in the Keyferry app. Call list_secrets with wait_for_request.";
+
 struct OpenRequest {
     id: String,
     wanted: Wanted,
+    url: Url,
     expires: Instant,
+    expires_at: OffsetDateTime,
 }
 
 enum Wanted {
@@ -75,6 +84,22 @@ impl Wanted {
         }
     }
 
+    /// What the user has to enter where nobody does it for them. GitHub takes
+    /// everything from the address.
+    fn fields(&self) -> Option<&BTreeMap<String, String>> {
+        match self {
+            Self::Github { .. } => None,
+            Self::Web(web) => Some(&web.fill).filter(|fill| !fill.is_empty()),
+        }
+    }
+
+    fn fits(&self, copied: &str) -> bool {
+        match self {
+            Self::Github { .. } => valid_value(copied.trim()),
+            Self::Web(_) => web::looks_like_key(copied),
+        }
+    }
+
     /// A page of another website has no business with a GitHub request. For the
     /// rest any page will do: signing in may lead anywhere, and the human picks.
     fn concerns(&self, origin: &str) -> bool {
@@ -89,26 +114,78 @@ impl Wanted {
 struct CaptureState {
     chrome: Chrome,
     open: Option<OpenRequest>,
+    /// Requests of other agents. The next one opens when the open one ends.
+    waiting: VecDeque<OpenRequest>,
     completed: HashMap<String, CaptureStatus>,
     close_at: Option<Instant>,
-    /// Set while the open request belongs to the everyday Chrome.
-    tab: Option<Tab>,
+    place: Place,
+}
+
+/// Where the open request is.
+#[derive(Default)]
+enum Place {
+    #[default]
+    OwnChrome,
+    /// The user's Chrome, with the extension.
+    Chrome(Tab),
+    /// Any browser. Nothing in there talks to Keyferry, so the user copies the
+    /// key and is asked whether to save it.
+    DefaultBrowser(Watch),
+}
+
+struct Watch {
+    /// The state of the clipboard that has been looked at.
+    change: isize,
+    asking: bool,
 }
 
 struct Tab {
-    url: Url,
     opened: Instant,
     /// The Chrome that took the request. Nobody else may answer it.
     chrome: Option<libc::pid_t>,
 }
 
 impl CaptureState {
+    fn pending(&self) -> Result<Vec<u8>> {
+        let open = self
+            .open
+            .as_ref()
+            .ok_or_else(|| anyhow!("Could not open the browser"))?;
+        let by_hand = matches!(self.place, Place::DefaultBrowser(_));
+        Ok(protocol::encode_response(&Response::Pending {
+            request_id: &open.id,
+            status: CaptureStatus::Pending,
+            expires_at: open.expires_at,
+            enter_by_hand: open.wanted.fields().filter(|_| by_hand),
+            next_step: if by_hand { BY_HAND } else { FILLED_IN },
+        }))
+    }
+
     /// Nobody took the request: the extension is gone, or Chrome shows a
     /// profile without it.
     fn unclaimed(&self) -> bool {
-        self.tab
-            .as_ref()
-            .is_some_and(|tab| tab.chrome.is_none() && tab.opened.elapsed() > CLAIM_TIMEOUT)
+        matches!(&self.place, Place::Chrome(tab)
+            if tab.chrome.is_none() && tab.opened.elapsed() > CLAIM_TIMEOUT)
+    }
+}
+
+impl OpenRequest {
+    fn renew(&mut self, time: Duration) {
+        let expires = Instant::now() + time;
+        if expires > self.expires {
+            self.expires = expires;
+            self.expires_at = OffsetDateTime::now_utc() + time;
+        }
+    }
+
+    fn queued(&self) -> Vec<u8> {
+        protocol::encode_response(&Response::Pending {
+            request_id: &self.id,
+            status: CaptureStatus::Pending,
+            expires_at: self.expires_at,
+            enter_by_hand: self.wanted.fields(),
+            next_step: QUEUED,
+        })
     }
 }
 
@@ -121,7 +198,7 @@ struct Daemon {
     running: RwLock<()>,
     audit: Audit,
     capture: Mutex<CaptureState>,
-    everyday: Everyday,
+    browser: Choice,
     clipboard: Mutex<Clipboard>,
     changed: Condvar,
     connections: AtomicUsize,
@@ -158,7 +235,7 @@ pub fn serve(paths: Paths) -> Result<()> {
         running: RwLock::new(()),
         audit,
         capture: Mutex::new(CaptureState::default()),
-        everyday: Everyday::new(&paths)?,
+        browser: Choice::new(&paths)?,
         clipboard: Mutex::new(Clipboard::default()),
         changed: Condvar::new(),
         connections: AtomicUsize::new(0),
@@ -194,12 +271,15 @@ impl Daemon {
     fn listen(self: &Arc<Self>, listener: &UnixListener) -> Result<()> {
         while !process::stopping() {
             let mut busy = true;
+            let mut watching = false;
             if let Ok(mut capture) = self.capture.try_lock() {
                 let _ = self.refresh(&mut capture);
                 busy = capture.chrome.running();
+                self.open_next(&mut capture);
+                watching = self.watch_clipboard(&mut capture);
                 if capture.unclaimed() {
                     let daemon = Arc::clone(self);
-                    let _ = thread::Builder::new().spawn(move || daemon.use_own_chrome());
+                    let _ = thread::Builder::new().spawn(move || daemon.use_default_browser());
                 }
             }
             if let Ok(mut clipboard) = self.clipboard.try_lock() {
@@ -210,7 +290,11 @@ impl Daemon {
             process::poll(
                 listener.as_raw_fd(),
                 libc::POLLIN,
-                if busy { 50 } else { 1000 },
+                match (busy, watching) {
+                    (true, _) => 50,
+                    (_, true) => 250,
+                    _ => 1000,
+                },
             )?;
             match listener.accept() {
                 Ok((stream, _)) if self.connections.load(Ordering::Relaxed) < CONNECTION_LIMIT => {
@@ -232,23 +316,172 @@ impl Daemon {
         Ok(())
     }
 
-    fn use_own_chrome(&self) {
+    fn use_default_browser(&self) {
         let mut state = self.capture.lock().unwrap();
         if !state.unclaimed() {
             return;
         }
-        self.everyday.lost();
-        if let Some(tab) = state.tab.take()
-            && state.open.is_some()
-            && let Err(error) = state.chrome.open(&self.paths, &tab.url)
-        {
-            eprintln!("keyferry: {error}");
-            self.finish_capture(&mut state, CaptureStatus::Cancelled);
+        self.browser.lost();
+        self.show_again(&mut state);
+    }
+
+    /// The request that has waited longest gets its turn.
+    fn open_next(&self, state: &mut CaptureState) {
+        // The page of the last one closes a little later.
+        if state.open.is_some() || state.close_at.is_some() {
+            return;
+        }
+        while let Some(mut next) = state.waiting.pop_front() {
+            // Nobody has waited for it in a long time, so no page should pop up.
+            if next.expires <= Instant::now() {
+                state.completed.insert(next.id, CaptureStatus::Expired);
+                self.changed.notify_all();
+                continue;
+            }
+            next.renew(REQUEST_LIFETIME);
+            state.open = Some(next);
+            self.show_again(state);
+            return;
         }
     }
 
+    /// Moves an open request to the browser that is right for it now.
+    fn show_again(&self, state: &mut CaptureState) {
+        let Some(url) = state.open.as_ref().map(|open| open.url.clone()) else {
+            return;
+        };
+        if let Err(error) = self.show(state, &url) {
+            eprintln!("keyferry: {error}");
+            self.finish_capture(state, CaptureStatus::Cancelled);
+        }
+    }
+
+    fn show(&self, state: &mut CaptureState, url: &Url) -> Result<()> {
+        let wanted = self.browser.get();
+        if wanted == Browser::Own {
+            let first = state.chrome.open(&self.paths, url);
+            match first.or_else(|_| state.chrome.open(&self.paths, url)) {
+                Ok(()) => {
+                    state.place = Place::OwnChrome;
+                    return Ok(());
+                }
+                Err(error) => eprintln!("keyferry: {error}"),
+            }
+        }
+        // Two Chromes at once, and macOS may ask the wrong one.
+        state.chrome.close();
+        if wanted == Browser::Chrome && self.browser.connected() {
+            match browser::open_chrome() {
+                Ok(()) => {
+                    state.place = Place::Chrome(Tab {
+                        opened: Instant::now(),
+                        chrome: None,
+                    });
+                    return Ok(());
+                }
+                Err(error) => eprintln!("keyferry: {error}"),
+            }
+        }
+        let change = clipboard::change();
+        browser::open_default(url.as_str())?;
+        state.place = Place::DefaultBrowser(Watch {
+            change,
+            asking: false,
+        });
+        Ok(())
+    }
+
+    /// Looks at what the user copies while a request is open in a browser that
+    /// Keyferry has no part in. Says whether there is anything to look out for.
+    fn watch_clipboard(self: &Arc<Self>, state: &mut CaptureState) -> bool {
+        let (Some(open), Place::DefaultBrowser(watch)) = (&state.open, &mut state.place) else {
+            return false;
+        };
+        let change = clipboard::change();
+        if watch.asking || change == watch.change {
+            return true;
+        }
+        watch.change = change;
+        let Some(value) = clipboard::copied().filter(|value| open.wanted.fits(value.expose()))
+        else {
+            return true;
+        };
+        let (daemon, id, name) = (
+            Arc::clone(self),
+            open.id.clone(),
+            open.wanted.name().to_owned(),
+        );
+        watch.asking = thread::Builder::new()
+            .spawn(move || daemon.offer(&id, &name, value, change))
+            .is_ok();
+        true
+    }
+
+    fn offer(&self, id: &str, name: &str, value: SecretValue, change: isize) {
+        let length = value.expose().trim().chars().count();
+        let save = self.approver.ask(
+            "Save the key you just copied?",
+            &format!(
+                "Your agent asked for it as “{name}”. You copied {length} characters. Keyferry puts them in the vault and empties the clipboard. The agent never sees them."
+            ),
+            "Save",
+            Some("Not This"),
+        );
+        let failed = {
+            let mut state = self.capture.lock().unwrap();
+            if state.open.as_ref().is_none_or(|open| open.id != id) {
+                return;
+            }
+            if let Place::DefaultBrowser(watch) = &mut state.place {
+                watch.asking = false;
+            }
+            if !save {
+                return;
+            }
+            self.store_captured(&mut state, value, None).err()
+        };
+        match failed {
+            None => clipboard::clear(change),
+            Some(error) => {
+                self.approver.ask(
+                    "The key was not saved",
+                    &format!("{error}. Copy it again to try once more."),
+                    "OK",
+                    None,
+                );
+            }
+        }
+    }
+
+    fn describe_request(&self) -> Result<Vec<u8>> {
+        let mut state = self.capture.lock().unwrap();
+        self.refresh(&mut state)?;
+        let in_default_browser = matches!(state.place, Place::DefaultBrowser(_));
+        Ok(protocol::encode_response(&Response::OpenRequest {
+            request: state.open.as_ref().map(|open| RequestInfo {
+                request_id: &open.id,
+                name: open.wanted.name(),
+                url: open.url.as_str(),
+                enter_by_hand: open.wanted.fields().filter(|_| in_default_browser),
+                in_default_browser,
+                expires_at: open.expires_at,
+            }),
+        }))
+    }
+
+    fn answer(&self, id: &str, value: SecretValue, file: Option<&str>) -> Result<Vec<u8>> {
+        let mut state = self.capture.lock().unwrap();
+        self.refresh(&mut state)?;
+        ensure!(
+            state.open.as_ref().is_some_and(|open| open.id == id),
+            "The request is not open"
+        );
+        self.store_captured(&mut state, value, file)?;
+        Ok(status_response(CaptureStatus::Stored))
+    }
+
     fn finish_capture(&self, state: &mut CaptureState, status: CaptureStatus) {
-        state.tab = None;
+        state.place = Place::OwnChrome;
         if let Some(open) = state.open.take() {
             state.completed.insert(open.id, status);
             self.changed.notify_all();
@@ -274,11 +507,11 @@ impl Daemon {
             if Instant::now() >= open.expires {
                 self.finish_capture(state, CaptureStatus::Expired);
                 state.chrome.close();
-            } else if let Some(tab) = &state.tab {
+            } else if let Place::Chrome(tab) = &state.place {
                 if tab.chrome.is_some_and(|pid| !process::exists(pid)) {
                     self.finish_capture(state, CaptureStatus::Cancelled);
                 }
-            } else {
+            } else if matches!(state.place, Place::OwnChrome) {
                 match state.chrome.live_pid() {
                     Ok(Some(_)) => {
                         if state.chrome.without_window() {
@@ -315,7 +548,28 @@ impl Daemon {
     fn open_request(&self, wanted: Wanted, url: &Url) -> Result<Vec<u8>> {
         let mut state = self.capture.lock().unwrap();
         self.refresh(&mut state)?;
-        ensure!(state.open.is_none(), "Another request is already open");
+        // The same request once more: the page was closed or never seen.
+        if let Some(open) = state
+            .open
+            .as_mut()
+            .filter(|open| open.wanted.name() == wanted.name())
+        {
+            open.wanted = wanted;
+            open.url = url.clone();
+            open.renew(REQUEST_LIFETIME);
+            self.show_again(&mut state);
+            return state.pending();
+        }
+        if let Some(queued) = state
+            .waiting
+            .iter_mut()
+            .find(|queued| queued.wanted.name() == wanted.name())
+        {
+            queued.wanted = wanted;
+            queued.url = url.clone();
+            queued.renew(REQUEST_LIFETIME);
+            return Ok(queued.queued());
+        }
         {
             let vault = self.vault.lock().unwrap();
             vault.ensure_available()?;
@@ -324,41 +578,36 @@ impl Daemon {
                     .secrets()
                     .iter()
                     .any(|entry| entry.metadata.name == wanted.name()),
-                "This secret name is already taken"
+                "A secret with this name exists already. Use it, or choose another name"
             );
         }
         let id = random_id()?;
         self.audit.named(Event::Requested, wanted.name())?;
-        let mut everyday = self.everyday.state() == everyday::State::Ready;
-        if everyday {
-            // Two Chromes at once, and macOS may ask the wrong one.
-            state.chrome.close();
-            if let Err(error) = self.everyday.open() {
-                eprintln!("keyferry: {error}");
-                everyday = false;
-            }
+        let mut request = OpenRequest {
+            id,
+            wanted,
+            url: url.clone(),
+            expires: Instant::now(),
+            expires_at: OffsetDateTime::now_utc(),
+        };
+        request.renew(REQUEST_LIFETIME);
+        if state.open.is_some() {
+            ensure!(
+                state.waiting.len() < QUEUE_LIMIT,
+                "Too many requests are waiting. Try again later"
+            );
+            let reply = request.queued();
+            state.waiting.push_back(request);
+            return Ok(reply);
         }
-        if !everyday && let Err(error) = state.chrome.open(&self.paths, url) {
-            self.audit.log_named(Event::Cancelled, wanted.name());
+        if let Err(error) = self.show(&mut state, url) {
+            self.audit
+                .log_named(Event::Cancelled, request.wanted.name());
             return Err(error);
         }
-        state.tab = everyday.then(|| Tab {
-            url: url.clone(),
-            opened: Instant::now(),
-            chrome: None,
-        });
-        let expires_at = OffsetDateTime::now_utc() + REQUEST_LIFETIME;
         state.close_at = None;
-        state.open = Some(OpenRequest {
-            id: id.clone(),
-            wanted,
-            expires: Instant::now() + REQUEST_LIFETIME,
-        });
-        Ok(protocol::encode_response(&Response::Pending {
-            request_id: &id,
-            status: CaptureStatus::Pending,
-            expires_at,
-        }))
+        state.open = Some(request);
+        state.pending()
     }
 
     fn wait_request(&self, id: &str, timeout: u64) -> Result<Vec<u8>> {
@@ -370,10 +619,14 @@ impl Daemon {
             if let Some(&status) = state.completed.get(id) {
                 return Ok(status_response(status));
             }
-            ensure!(
-                state.open.as_ref().is_some_and(|open| open.id == id),
-                "Unknown request"
-            );
+            let state_now = &mut *state;
+            state_now
+                .open
+                .iter_mut()
+                .chain(&mut state_now.waiting)
+                .find(|request| request.id == id)
+                .ok_or_else(|| anyhow!("This request is no longer open, for example because Keyferry was updated. Send the request again"))?
+                .renew(PATIENCE);
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() || process::stopping() {
                 return Ok(status_response(CaptureStatus::Pending));
@@ -385,6 +638,14 @@ impl Daemon {
     fn cancel(&self, id: &str) -> Result<Vec<u8>> {
         let mut state = self.capture.lock().unwrap();
         self.refresh(&mut state)?;
+        if let Some(at) = state.waiting.iter().position(|queued| queued.id == id) {
+            state.waiting.remove(at);
+            state
+                .completed
+                .insert(id.to_owned(), CaptureStatus::Cancelled);
+            self.changed.notify_all();
+            return Ok(status_response(CaptureStatus::Cancelled));
+        }
         ensure!(
             state.open.as_ref().is_some_and(|open| open.id == id),
             "The request is not open"
@@ -401,9 +662,10 @@ impl Daemon {
         pid: libc::pid_t,
     ) -> Result<()> {
         let parent = parent_pid(pid).ok();
-        let chrome = match &state.tab {
-            Some(tab) => tab.chrome,
-            None => state.chrome.live_pid()?,
+        let chrome = match &state.place {
+            Place::OwnChrome => state.chrome.live_pid()?,
+            Place::Chrome(tab) => tab.chrome,
+            Place::DefaultBrowser(_) => None,
         };
         ensure!(
             parent.is_some() && chrome == parent && self.auth.check(stream)? == pid,
@@ -412,11 +674,11 @@ impl Daemon {
         Ok(())
     }
 
-    /// The process of the everyday Chrome that this message comes from.
+    /// The process of the user's Chrome that this message comes from.
     fn everyday_peer(&self, stream: &UnixStream, pid: libc::pid_t) -> Result<libc::pid_t> {
         let parent = parent_pid(pid)?;
         ensure!(
-            self.everyday.state() != everyday::State::Off
+            self.browser.get() == Browser::Chrome
                 && self.auth.check(stream)? == pid
                 && is_chrome(parent),
             "This Chrome may not talk to Keyferry"
@@ -430,11 +692,11 @@ impl Daemon {
         let everyday = own.is_none() || parent_pid(pid).ok() != own;
         if everyday {
             self.everyday_peer(stream, pid)?;
-            self.everyday.found();
+            self.browser.found();
         }
         Ok(protocol::encode_response(&Response::Hello {
             everyday,
-            waiting: everyday && state.tab.as_ref().is_some_and(|tab| tab.chrome.is_none()),
+            waiting: everyday && matches!(&state.place, Place::Chrome(tab) if tab.chrome.is_none()),
         }))
     }
 
@@ -442,32 +704,39 @@ impl Daemon {
         let mut state = self.capture.lock().unwrap();
         let chrome = self.everyday_peer(stream, pid)?;
         let state = &mut *state;
-        let (Some(open), Some(tab)) = (&state.open, &mut state.tab) else {
+        let (Some(open), Place::Chrome(tab)) = (&state.open, &mut state.place) else {
             return Err(anyhow!("No request is open"));
         };
         ensure!(tab.chrome.is_none(), "The request is open in another tab");
         tab.chrome = Some(chrome);
         Ok(protocol::encode_response(&Response::Claimed {
             request_id: &open.id,
-            url: tab.url.as_str(),
+            url: open.url.as_str(),
         }))
     }
 
-    fn browser(&self) -> Vec<u8> {
+    fn browser_choice(&self) -> Vec<u8> {
         protocol::encode_response(&Response::Browser {
-            everyday: self.everyday.state(),
+            browser: self.browser.get(),
+            connected: self.browser.connected(),
             extension: &self.paths.extension,
-            page: everyday::page(),
+            page: browser::page(),
         })
     }
 
-    fn set_browser(&self, everyday: bool) -> Result<Vec<u8>> {
-        if everyday {
-            self.everyday.turn_on(&self.paths.installed_binary())?;
-        } else {
-            self.everyday.turn_off()?;
+    fn set_browser(&self, browser: Browser) -> Result<Vec<u8>> {
+        let mut state = self.capture.lock().unwrap();
+        self.refresh(&mut state)?;
+        let before = self.browser.get();
+        self.browser.set(browser, &self.paths.installed_binary())?;
+        if browser != Browser::Own {
+            // Else macOS sends the setup page to this Chrome, not to the user's.
+            state.chrome.close();
         }
-        Ok(self.browser())
+        if browser != before {
+            self.show_again(&mut state);
+        }
+        Ok(self.browser_choice())
     }
 
     fn current_capture(
@@ -1009,8 +1278,14 @@ impl Daemon {
             } => self.receive(stream, pid, &request_id, &origin, value, file.as_deref()),
             Request::Hello => self.hello(stream, pid),
             Request::Claim => self.claim(stream, pid),
-            Request::Browser => Ok(self.browser()),
-            Request::SetBrowser { everyday } => self.set_browser(everyday),
+            Request::Browser => Ok(self.browser_choice()),
+            Request::SetBrowser { browser } => self.set_browser(browser),
+            Request::OpenRequest => self.describe_request(),
+            Request::Answer {
+                request_id,
+                value,
+                file,
+            } => self.answer(&request_id, value, file.as_deref()),
             Request::CaptureIssuer {
                 request_id,
                 origin,

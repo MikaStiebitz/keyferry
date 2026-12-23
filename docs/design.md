@@ -25,7 +25,7 @@ One signed Rust program, `keyferry`:
 
 | Mode | Job |
 |---|---|
-| `daemon` | LaunchAgent. Vault, approvals, starting Chrome, running commands. Unix socket. |
+| `daemon` | LaunchAgent. Vault, approvals, opening the browser, running commands. Unix socket. |
 | `mcp` | MCP server over stdio. Passes requests on to the daemon. |
 | `app-bridge` | Started by the vault app. JSON lines over stdio, allowed requests only. |
 | Native host | Started by Chrome (first argument `chrome-extension://…`). Passes messages from the extension on to the daemon. |
@@ -33,7 +33,7 @@ One signed Rust program, `keyferry`:
 
 In addition:
 
-- a Chrome extension (Manifest V3), loaded into Keyferry's own Chrome profile, or added by the user to their everyday Chrome, and idle on every page unless a request is open
+- a Chrome extension (Manifest V3), loaded into Keyferry's own Chrome profile, or added by the user to their own Chrome, and idle on every page unless a request is open
 - a SwiftUI app with a menu bar menu
 - a skill that tells agents when and how to use Keyferry
 
@@ -41,7 +41,7 @@ In addition:
 
 1. **No message type of the daemon ever returns a secret value**, to anyone, including the app. Values only flow in (extension, app, `keyferry add`), into the environment of an approved child process and, after Touch ID, to the clipboard.
 2. The daemon only talks to processes that carry its own code signature (the audit token of the socket is checked against its own designated requirement).
-3. A token is only accepted if the parent process of the native host is exactly the Chrome that has the request, and a request is open. That is the Chrome that the daemon started or, if the user turned it on, the genuine Google Chrome (checked by its signature) that took the request.
+3. From a browser extension, a token is only accepted if the parent process of the native host is exactly the Chrome that has the request, and a request is open. That is the Chrome that the daemon started or, if the user turned it on, the genuine Google Chrome (checked by its signature) that took the request.
 4. Error messages, logs and `Debug` output never contain values.
 5. When in doubt, refuse.
 
@@ -51,10 +51,10 @@ An update replaces the program while agent sessions are open. macOS then no long
 
 ## Requesting a token
 
-If the human closes the window, the request counts as cancelled.
+Requests open in one of three places (`browser.rs`). The user chooses: the default browser, their Chrome with the extension, or Keyferry's own Chrome. The steps here describe the own Chrome, where closing the window cancels the request. The next sections describe the other two.
 
 1. The MCP tool `request_github_token` takes a name, permissions, a lifetime (1 to 366 days, 30 by default, or an exact last day) and optionally a description and an owner.
-2. The daemon creates a request with a random ID (valid for 15 minutes, only one at a time) and starts Chrome with its own profile and `--remote-debugging-pipe`. Through this private pipe it loads the extension and opens `https://github.com/settings/personal-access-tokens/new?...`.
+2. The daemon creates a request with a random ID (valid for 15 minutes, and for at least 5 more whenever the agent waits for it) and starts Chrome with its own profile and `--remote-debugging-pipe`. Through this private pipe it loads the extension and opens `https://github.com/settings/personal-access-tokens/new?...`.
 3. The human signs in, picks the repositories and clicks “Generate token”.
 4. The content script sees the token through a MutationObserver, hides it everywhere in the DOM at once and sends it through the service worker to the native host and the daemon.
 5. The daemon stores it encrypted and confirms. The page shows a success message, and Chrome closes shortly after.
@@ -72,20 +72,40 @@ If the human closes the window, the request counts as cancelled.
 
 A GitHub request accepts values only from `https://github.com`, whatever page is open.
 
-## The everyday Chrome
+## Any browser
 
-Chrome does not allow remote control of the profile that people browse with, and Keyferry does not try. Copying cookies out of it is no option either: that is what malware does, and many services end such a session. So the user adds the same extension there by hand, and turns this on in the app.
+The default, because it needs no setup and the user is signed in there. Nothing in this browser talks to Keyferry, so the user copies the key.
 
-1. Turning it on writes the native host manifest into the folder of the everyday Chrome. Turning it off or uninstalling deletes it.
+1. The daemon opens the address with `/usr/bin/open`. If macOS refuses, it tries twice more.
+2. While the request is open, the daemon looks at the change count of the clipboard four times a second. The count reveals nothing. Only when it has changed does the daemon read the text, and only if it is not marked as concealed, as password managers do.
+3. If the text looks like a key (for GitHub: like a GitHub token), a dialog asks whether to save it. It names the secret and the length, never the value. Without this click nothing is stored, and what was read is dropped.
+4. After storing, the clipboard is emptied, unless something else was copied in the meantime.
+5. The app shows the open request with the values to enter, and takes a downloaded key file.
+
+What is weaker than in the other two: the form is not filled in, and clipboard managers may keep the key.
+
+## When something goes wrong
+
+- **The page is gone:** the same request again (same name) opens it again and keeps its ID. The agent is told so in `next_step` and with every `pending`.
+- **Several agents at once:** up to eight more requests wait in line. The next one opens when the open one ends.
+- **The extension does not answer** within 25 seconds: the default browser opens, until the extension says hello again. The same happens if Keyferry's own Chrome cannot be started twice in a row.
+- **The daemon restarts** while an agent waits: waiting and listing are asked again, up to twice. Nothing else is repeated on its own.
+- **The vault cannot be written:** three attempts, because a service shows a new key only once.
+- **The user changes the browser** while a request is open: the request moves there.
+
+## The user's Chrome
+
+Chrome does not allow remote control of the profile that people browse with, and Keyferry does not try. Copying cookies out of it is no option either: that is what malware does, and many services end such a session. So the user adds the same extension there by hand, after choosing this in the app.
+
+1. Choosing it writes the native host manifest into the folder of the user's Chrome. Choosing something else or uninstalling deletes it.
 2. The extension says hello. From then on, a request opens `open.html` of the extension with `/usr/bin/open`. That page claims the request, once, and its tab goes to the address of the request. So the extension knows its tab, and the daemon knows the process.
 3. The service worker answers only this tab and tabs opened from there. Every other page hears that no request is open, without the daemon being asked.
 4. Closing the last of these tabs, or quitting Chrome, cancels the request. After storing, only these tabs are closed.
 5. Downloads land in the user's Downloads folder. The extension passes on only the path of a finished download that came from one of the request's pages. The native host takes it if it is a key and at most two minutes old, and then deletes it.
 6. The extension runs from the folder that Keyferry installs. After an update, Chrome reads the new files the next time it starts, so an older extension must still work with a newer daemon.
-7. If nobody claims the request within 25 seconds, Keyferry's own Chrome opens, and stays in use until the extension says hello again: when Chrome starts, or with “Check Again” in the settings.
+7. If nobody claims the request within 25 seconds, the default browser opens, and stays in use until the extension says hello again: when Chrome starts, or with “Check Again” in the settings.
 
 What is weaker than in Keyferry's own Chrome: other extensions, and AI agents that control this browser, can read a page that shows a new key.
-
 
 ## Running a command
 

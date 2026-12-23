@@ -10,15 +10,24 @@ Keyferry keeps the user's secrets in a local vault. You work with names such as 
 ## Workflow
 
 1. **Look first.** Call `list_secrets`. Reuse a secret that fits the service, the rights you need and the project you work in: `project` groups secrets, and a secret of another project is not yours to use unless the user says so. Several keys of one service differ in `environment` (`development`, `test`, `staging`, `production`): take the one the task names, otherwise the least critical, and never pick `production` on your own.
-2. **Nothing fits, and it is GitHub:** call `request_github_token` with the narrowest permissions and a short lifetime, and set `project`. If the work has a known end date, pass it as `expires_on` (`YYYY-MM-DD`), otherwise use `expires_in_days`. Tell the user that a Chrome window opened and that they need to choose the repositories and click "Generate token". Then call `list_secrets` with `wait_for_request`; repeat while the status is `pending`.
-3. **Nothing fits, and it is another service:** call `request_secret` with the page where the key is created (as deep a link as you know, look it up if unsure), the form fields in `fill` (visible label to value, with as little access as possible) and `project`. Tell the user in one or two sentences what opened, what to check and which button creates the key. Then wait with `list_secrets` and `wait_for_request` as above. The user can save a key that is shown, a key they copied, or a key file they downloaded. Only when the service has no such page, ask the user to add the value in the Keyferry app (⌘N).
-   If the user minds signing in again in Keyferry's Chrome, tell them about "Use my everyday Chrome" in the app under Settings, Browser. It is their choice, so do not turn it on or add the extension for them.
+2. **Nothing fits, and it is GitHub:** call `request_github_token` with the narrowest permissions and a short lifetime, and set `project`. If the work has a known end date, pass it as `expires_on` (`YYYY-MM-DD`), otherwise use `expires_in_days`. Then follow "While a request is open".
+3. **Nothing fits, and it is another service:** call `request_secret` with the page where the key is created (as deep a link as you know, look it up if unsure), the form fields in `fill` (visible label to value, with as little access as possible) and `project`. Then follow "While a request is open". Only when the service has no such page, ask the user to add the value in the Keyferry app (⌘N).
 4. **You create the secret yourself** (signing key, keystore password, webhook secret): let the command write it straight to a file that only the user can read (`umask 077`), without printing it, and call `store_secret_file` with the path. That stores it and deletes the file. Do not ask the user to copy anything. The vault is only on this Mac: if the key can never be replaced, mention once that a backup makes sense, and go on.
 5. **Use it.** Call `run_with_secrets` and map the environment variable the program reads to the secret's name.
 
 ```json
 { "argv": ["gh", "repo", "list", "--limit", "20"], "env": { "GH_TOKEN": "github-docs-1" }, "cwd": "/path/to/project" }
 ```
+
+## While a request is open
+
+- **Follow `next_step` in the reply.** It depends on the browser the user chose. In their default browser nobody fills in the form: tell the user the values in `enter_by_hand`, which button creates the key, and to copy it. Keyferry then asks them whether to save it. In Chrome the form is filled in.
+- You do not see the page. Say what Keyferry opened, not that a window is there.
+- Call `list_secrets` with `wait_for_request` and repeat while the status is `pending`. The request stays open as long as you keep waiting.
+- **The user sees no page, or closed it:** send the same request again, with the same name. That opens the page again. Do not search for the cause first.
+- **The request is `cancelled`, `expired` or no longer known** although the user still wants the key: send it again, once, without asking. If it fails again, tell the user what the error says.
+- Another request is open: yours waits in line and opens by itself. The user finishes or cancels the other one in the Keyferry app.
+- Which browser opens is the user's choice, in the app under Settings, Browser. Do not change it for them.
 
 ## Commands
 

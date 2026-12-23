@@ -10,6 +10,9 @@ struct VaultView: View {
     @State private var renaming: String?
     @AppStorage(AppLock.askedKey) private var asked = false
     @AppStorage(AppLock.key) private var lockable = false
+    @AppStorage(BrowserIntro.askedKey) private var browserAsked = false
+
+    private var choosesBrowser: Bool { !browserAsked && model.phase == .ready }
 
     var body: some View {
         @Bindable var model = model
@@ -20,6 +23,8 @@ struct VaultView: View {
                 LockedView()
             } else if !asked && !lockable {
                 WelcomeView()
+            } else if choosesBrowser {
+                BrowserIntro()
             } else {
                 switch model.phase {
                 case .loading: Color.clear
@@ -29,7 +34,7 @@ struct VaultView: View {
                 }
             }
         }
-        .containerBackground(for: .window) { WindowGlass(tint: Installer.offered || lock.locked || (!asked && !lockable) ? .accentFill : model.tint) }
+        .containerBackground(for: .window) { WindowGlass(tint: Installer.offered || lock.locked || (!asked && !lockable) || choosesBrowser ? .accentFill : model.tint) }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .task(id: scenePhase) {
             // Agents add secrets and use them while the window is open.
@@ -288,7 +293,7 @@ private struct EmptyVault: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            AppIcon()
+            if let request = model.request { RequestCard(request: request) } else { AppIcon() }
             VStack(alignment: .leading, spacing: 6) {
                 Text("Your vault is empty").font(.system(size: 26, weight: .semibold, design: .rounded))
                 Text("Let your agent get the first token. Tell it, for example:")

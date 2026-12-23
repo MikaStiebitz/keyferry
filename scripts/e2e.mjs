@@ -187,6 +187,7 @@ async function startStack(kind, tls, source) {
   daemon.stderr.on('data', (d) => { daemonLog += d; });
   children.push(daemon);
   await until('daemon socket', () => fs.existsSync(path.join(base, 'daemon.sock')));
+  execFileSync(binary, ['raw-request'], { env, input: JSON.stringify({ type: 'SetBrowser', browser: 'own' }) });
 
   const mcp = spawn(binary, ['mcp'], { env, cwd: base, stdio: ['pipe', 'pipe', 'pipe'] });
   children.push(mcp);
@@ -352,8 +353,11 @@ async function clickPanel(stack, label, copyFirst) {
       const { result } = await call('Runtime.evaluate', { expression: 'copyKey()', userGesture: true });
       if (!result.value) throw new Error('the page could not copy');
     }
-    const button = await until(`button "${label}"`, async () => find((await call('DOM.getDocument', { depth: -1, pierce: true })).root, false));
-    const { quads: [quad] } = await call('DOM.getContentQuads', { nodeId: button.nodeId });
+    // It may be in the document before it is drawn.
+    const quad = await until(`button "${label}"`, async () => {
+      const button = find((await call('DOM.getDocument', { depth: -1, pierce: true })).root, false);
+      return button && (await call('DOM.getContentQuads', { nodeId: button.nodeId }))?.quads?.[0];
+    });
     const point = { x: (quad[0] + quad[4]) / 2, y: (quad[1] + quad[5]) / 2, button: 'left', clickCount: 1 };
     await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
     await call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
@@ -417,10 +421,10 @@ async function everydayChrome(stack) {
   const bridge = (request) => JSON.parse(execFileSync(stack.binary, ['raw-request'], { env: stack.env, input: JSON.stringify(request) }));
   const profile = path.join(stack.base, 'home/Library/Application Support/Google/Chrome');
   const opener = path.join(stack.base, 'open');
-  fs.writeFileSync(opener, `#!/bin/sh\nport=$(/usr/bin/head -1 '${profile}/DevToolsActivePort') || exit 1\nexec /usr/bin/curl -sf -o /dev/null -X PUT "http://127.0.0.1:$port/json/new?$1"\n`, { mode: 0o700 });
+  fs.writeFileSync(opener, `#!/bin/sh\nfor page; do :; done\nport=$(/usr/bin/head -1 '${profile}/DevToolsActivePort') || exit 1\nexec /usr/bin/curl -sf -o /dev/null -X PUT "http://127.0.0.1:$port/json/new?$page"\n`, { mode: 0o700 });
   stack.profile = profile;
-  const on = bridge({ type: 'SetBrowser', everyday: true });
-  check(stack.kind, 'waits for the extension', on.everyday === 'waiting' && fs.existsSync(path.join(on.extension, 'manifest.json')));
+  const on = bridge({ type: 'SetBrowser', browser: 'chrome' });
+  check(stack.kind, 'waits for the extension', on.browser === 'chrome' && !on.connected && fs.existsSync(path.join(on.extension, 'manifest.json')));
 
   const chrome = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
     `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--remote-debugging-pipe',
@@ -447,7 +451,7 @@ async function everydayChrome(stack) {
   fs.mkdirSync(downloads, { recursive: true });
   await call('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads });
   await call('Extensions.loadUnpacked', { path: fs.realpathSync(on.extension) });
-  await until('extension says hello', () => bridge({ type: 'Browser' }).everyday === 'ready');
+  await until('extension says hello', () => bridge({ type: 'Browser' }).connected);
   const pages = async () => (await call('Target.getTargets')).targetInfos.filter(({ type }) => type === 'page');
   return { chrome, call, pages, downloads, bridge };
 }
@@ -471,14 +475,13 @@ scenarios.everyday = async (stack) => {
 
   await call('Browser.close').catch(() => {});
   await until('Chrome ends', () => chrome.exitCode !== null || chrome.signalCode !== null);
-  fs.writeFileSync(path.join(stack.base, 'open'), '#!/bin/sh\nexit 0\n');
-  stack.state.ready = false;
-  const third = await stack.tool('request_secret', { name: 'third', url: `https://${SHOP}/keys`, project: 'Shop', fill: { 'Token name': 'third' } });
-  await until('own Chrome', () => fs.existsSync(path.join(stack.base, 'chrome-profile/DevToolsActivePort')), 20_000);
-  check(kind, 'without the extension Keyferry uses its own Chrome', bridge({ type: 'Browser' }).everyday === 'waiting');
-  await until('page in the own Chrome', () => stack.state.ready, 20_000);
+  fs.writeFileSync(path.join(stack.base, 'open'), '#!/bin/sh\necho "$@" >> "$0ed"\n');
+  const third = await stack.tool('request_secret', { name: 'third', url: `https://${SHOP}/keys`, project: 'Shop' });
+  const opened = () => fs.readFileSync(path.join(stack.base, 'opened'), 'utf8').trim().split('\n');
+  await until('default browser', () => opened().length === 2, 20_000);
+  check(kind, 'without the extension the default browser opens', opened()[1] === `https://${SHOP}/keys` && !bridge({ type: 'Browser' }).connected);
   bridge({ type: 'CancelRequest', request_id: third.request_id });
-  check(kind, 'turning it off removes the permission', bridge({ type: 'SetBrowser', everyday: false }).everyday === 'off'
+  check(kind, 'another choice removes the permission', bridge({ type: 'SetBrowser', browser: 'default' }).browser === 'default'
     && !fs.existsSync(path.join(stack.profile, 'NativeMessagingHosts/dev.keyferry.host.json')));
 };
 scenarios.everydayfile = async (stack) => {

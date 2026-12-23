@@ -4,7 +4,8 @@ import SwiftUI
 enum Installer {
     static let setup = Bundle.main.resourceURL?.appending(path: "Setup/keyferry")
     static let update = FileManager.default.isExecutableFile(atPath: Bridge.binary.path)
-    static let chrome = FileManager.default.fileExists(atPath: "/Applications/Google Chrome.app")
+    static let chromeURL = URL(filePath: "/Applications/Google Chrome.app")
+    static let chrome = FileManager.default.fileExists(atPath: chromeURL.path)
 
     /// Whether this copy still has to be installed, or is newer than the installed one.
     static let offered: Bool = {
@@ -103,8 +104,6 @@ struct InstallView: View {
                     PasswordHint()
                 } else if let problem {
                     Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red).textSelection(.enabled)
-                } else if !Installer.chrome {
-                    Text("Google Chrome is missing. You need it so your agent can request keys.")
                 } else {
                     Text("Your agents also get a rule to use Keyferry for every key, in all projects.")
                 }

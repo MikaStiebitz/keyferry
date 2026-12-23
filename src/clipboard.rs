@@ -7,6 +7,10 @@ use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSPasteboard, NSPasteboardContentsOptions, NSPasteboardTypeString};
 use objc2_foundation::{NSString, ns_string};
 
+use zeroize::Zeroizing;
+
+use crate::secret::SecretValue;
+
 pub const LIFETIME: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
@@ -18,11 +22,44 @@ fn with_board<T>(work: impl FnOnce(&NSPasteboard) -> T) -> T {
     autoreleasepool(|_| {
         // Tests must leave the user's clipboard alone.
         #[cfg(any(test, feature = "testing"))]
-        let board = NSPasteboard::pasteboardWithName(ns_string!("dev.keyferry.testing"));
+        let board = NSPasteboard::pasteboardWithName(&NSString::from_str(&format!(
+            "dev.keyferry.testing{}",
+            std::env::var("KEYFERRY_HOME").unwrap_or_default()
+        )));
         #[cfg(not(any(test, feature = "testing")))]
         let board = NSPasteboard::generalPasteboard();
         work(&board)
     })
+}
+
+/// Goes up with everything that is copied. Reading it reveals nothing.
+pub fn change() -> isize {
+    with_board(NSPasteboard::changeCount)
+}
+
+/// The copied text. Password managers mark theirs, and so does Keyferry: those
+/// are never a new key from a website.
+pub fn copied() -> Option<SecretValue> {
+    with_board(|board| {
+        let marked = board.types()?.iter().any(|kind| {
+            [
+                "org.nspasteboard.ConcealedType",
+                "com.agilebits.onepassword",
+            ]
+            .contains(&kind.to_string().as_str())
+        });
+        let text = (!marked).then(|| board.stringForType(unsafe { NSPasteboardTypeString }))??;
+        Some(SecretValue::new(Zeroizing::new(text.to_string())))
+    })
+}
+
+/// Empties the clipboard, unless something else was copied since.
+pub fn clear(change: isize) {
+    with_board(|board| {
+        if board.changeCount() == change {
+            board.clearContents();
+        }
+    });
 }
 
 impl Clipboard {
@@ -51,11 +88,7 @@ impl Clipboard {
             && (now || Instant::now() >= at)
         {
             self.pending = None;
-            with_board(|board| {
-                if board.changeCount() == change {
-                    board.clearContents();
-                }
-            });
+            clear(change);
         }
     }
 }

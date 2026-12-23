@@ -13,6 +13,10 @@ use objc2_local_authentication::{LAContext, LAPolicy};
 use regex::Regex;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
+const QUESTION_TIMEOUT: Duration = Duration::from_secs(600);
+// Levels of CFUserNotification.
+const NOTE: CFOptionFlags = 1;
+const CAUTION: CFOptionFlags = 2;
 static INVISIBLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[\p{Default_Ignorable_Code_Point}\p{Bidi_Control}\p{Zl}\p{Zp}]").unwrap()
 });
@@ -45,11 +49,19 @@ pub trait Approver: Send + Sync {
     fn approve_run(&self, reason: &str, _redactor: &crate::redact::Redactor) -> ApprovalResult {
         self.approve(reason)
     }
+
+    /// A question without Touch ID. Gives nothing away, only takes something in.
+    fn ask(&self, title: &str, message: &str, yes: &str, no: Option<&str>) -> bool;
 }
 
 struct LocalApproval(Mutex<()>);
 
 impl Approver for LocalApproval {
+    fn ask(&self, title: &str, message: &str, yes: &str, no: Option<&str>) -> bool {
+        // The default button answers 0.
+        alert(QUESTION_TIMEOUT, NOTE, title, message, yes, no) == Some(0)
+    }
+
     fn approve(&self, reason: &str) -> ApprovalResult {
         let _prompt = self.0.lock().unwrap();
         let count = reason.chars().count();
@@ -90,27 +102,48 @@ impl Approver for LocalApproval {
 }
 
 fn show_details(reason: &str) -> bool {
-    let title = CFString::new("Keyferry approval");
-    let message = CFString::new(reason);
-    let deny = CFString::new("Deny");
-    let accept = CFString::new("Continue");
+    alert(
+        TIMEOUT,
+        CAUTION,
+        "Keyferry approval",
+        reason,
+        "Deny",
+        Some("Continue"),
+    ) == Some(1)
+}
+
+/// Which button was clicked: 0 for the default one, 1 for the other.
+fn alert(
+    timeout: Duration,
+    level: CFOptionFlags,
+    title: &str,
+    message: &str,
+    default: &str,
+    other: Option<&str>,
+) -> Option<CFOptionFlags> {
+    let title = CFString::new(title);
+    let message = CFString::new(message);
+    let default = CFString::new(default);
+    let other = other.map(CFString::new);
     let mut response = 0;
     let status = unsafe {
         CFUserNotificationDisplayAlert(
-            TIMEOUT.as_secs_f64(),
-            2,
+            timeout.as_secs_f64(),
+            level,
             ptr::null(),
             ptr::null(),
             ptr::null(),
             title.as_concrete_TypeRef(),
             message.as_concrete_TypeRef(),
-            deny.as_concrete_TypeRef(),
-            accept.as_concrete_TypeRef(),
+            default.as_concrete_TypeRef(),
+            other
+                .as_ref()
+                .map_or(ptr::null(), TCFType::as_concrete_TypeRef),
             ptr::null(),
             &mut response,
         )
     };
-    status == 0 && response == 1
+    (status == 0).then_some(response)
 }
 
 pub fn make_approver(_paths: &crate::paths::Paths) -> anyhow::Result<Box<dyn Approver>> {
@@ -139,6 +172,10 @@ struct TestApproval {
 
 #[cfg(feature = "testing")]
 impl Approver for TestApproval {
+    fn ask(&self, title: &str, message: &str, _yes: &str, _no: Option<&str>) -> bool {
+        self.approve(&format!("{title} {message}")) == ApprovalResult::Granted
+    }
+
     fn approve_run(&self, reason: &str, redactor: &crate::redact::Redactor) -> ApprovalResult {
         let result = self.approve(&redactor.text(reason));
         if reason.chars().count() > 4000 {

@@ -41,10 +41,14 @@ impl Fixture {
             .tempdir_in("/tmp")
             .unwrap();
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let opener = directory.path().join("open");
+        fs::write(&opener, "#!/bin/sh\necho \"$@\" >> \"$0ed\"\n").unwrap();
+        fs::set_permissions(&opener, fs::Permissions::from_mode(0o700)).unwrap();
         let daemon = Command::new(BINARY)
             .arg("daemon")
             .env("KEYFERRY_HOME", directory.path())
             .env("KEYFERRY_TEST_APPROVAL", approval)
+            .env("KEYFERRY_TEST_OPEN", opener)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -815,5 +819,129 @@ fn a_file_goes_into_the_vault_and_is_deleted() {
             .as_str()
             .unwrap()
             .starts_with(&hex::encode(Sha256::digest(&value)))
+    );
+}
+
+/// Copies text to the clipboard that only the tests use.
+fn copy(home: &Path, text: &str, concealed: bool) {
+    let script = r#"function run([name, text, mark]) {
+        ObjC.import('AppKit');
+        const board = $.NSPasteboard.pasteboardWithName(name);
+        board.clearContents;
+        if (mark === 'true') board.setStringForType('', 'org.nspasteboard.ConcealedType');
+        board.setStringForType(text, $.NSPasteboardTypeString);
+    }"#;
+    let status = Command::new("/usr/bin/osascript")
+        .args(["-l", "JavaScript", "-e", script])
+        .arg(format!("dev.keyferry.testing{}", home.display()))
+        .args([text, if concealed { "true" } else { "false" }])
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+fn pasted(home: &Path) -> String {
+    let script = r#"function run([name]) {
+        ObjC.import('AppKit');
+        const text = $.NSPasteboard.pasteboardWithName(name).stringForType($.NSPasteboardTypeString);
+        return text.isNil() ? '' : text.js;
+    }"#;
+    let output = Command::new("/usr/bin/osascript")
+        .args(["-l", "JavaScript", "-e", script])
+        .arg(format!("dev.keyferry.testing{}", home.display()))
+        .output()
+        .unwrap();
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn a_key_copied_in_any_browser_is_offered_and_stored() {
+    let fixture = Fixture::start("allow");
+    let home = fixture.path();
+    let key = "npm_aB3dE5gH7jK9mN2pQ4rS6tU8";
+    copy(home, "wasThereBefore1234567890", false);
+    let request = json!({"type": "RequestSecret", "name": "npm-shop", "url": "https://www.example.com/tokens?new", "fill": {"Token name": "shop"}, "project": "Shop"});
+    let open = fixture.request(request.clone());
+    assert_eq!(open["enter_by_hand"], json!({"Token name": "shop"}));
+    assert!(open["next_step"].as_str().unwrap().contains("copy"));
+    assert_eq!(
+        fs::read_to_string(home.join("opened")).unwrap(),
+        "https://www.example.com/tokens?new\n"
+    );
+    let shown = fixture.request(json!({"type": "OpenRequest"}));
+    assert_eq!(shown["request"]["name"], "npm-shop");
+    assert_eq!(shown["request"]["in_default_browser"], true);
+    // The same request again opens the page again.
+    let again = fixture.request(request.clone());
+    assert_eq!(again["request_id"], open["request_id"]);
+    let opened = || {
+        fs::read_to_string(home.join("opened"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    assert_eq!(opened(), 2);
+    // Another one waits for its turn.
+    let mut other = request.clone();
+    other["name"] = json!("other");
+    other["url"] = json!("https://www.example.com/other");
+    let queued = fixture.request(other);
+    assert!(queued["next_step"].as_str().unwrap().contains("in line"));
+    assert_eq!(opened(), 2);
+
+    // Neither ordinary text nor what a password manager copies.
+    copy(home, "shop token for the build", false);
+    thread::sleep(Duration::from_millis(600));
+    copy(home, "Password1234567890abc", true);
+    thread::sleep(Duration::from_millis(600));
+    assert!(!home.join("test-approvals.log").exists());
+
+    copy(home, key, false);
+    let wait = json!({"type": "WaitRequest", "request_id": open["request_id"], "timeout_secs": 5});
+    assert_eq!(fixture.request(wait)["status"], "stored");
+    let asked = fixture.approvals();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].contains("npm-shop") && !asked[0].contains(key));
+    poll(Duration::from_secs(3), || pasted(home).is_empty());
+    poll(Duration::from_secs(9), || opened() == 3);
+    let next = fixture.request(json!({"type": "OpenRequest"}));
+    assert_eq!(next["request"]["name"], "other");
+    let cancel = json!({"type": "CancelRequest", "request_id": queued["request_id"]});
+    assert_eq!(fixture.request(cancel)["status"], "cancelled");
+    assert_eq!(
+        fixture.request(json!({"type": "OpenRequest"}))["request"],
+        Value::Null
+    );
+    let listed = fixture.request(json!({"type": "List"}));
+    assert_eq!(listed["secrets"][0]["project"], "Shop");
+    assert!(!listed.to_string().contains(key));
+}
+
+#[test]
+fn refusing_a_copied_key_keeps_the_request_open() {
+    let fixture = Fixture::start("deny");
+    let home = fixture.path();
+    let open = fixture.request(json!({"type": "RequestSecret", "name": "npm-shop", "url": "https://www.example.com/tokens"}));
+    let id = &open["request_id"];
+    copy(home, "npm_aB3dE5gH7jK9mN2pQ4rS6tU8", false);
+    poll(Duration::from_secs(5), || {
+        home.join("test-approvals.log").exists()
+    });
+    let wait = json!({"type": "WaitRequest", "request_id": id, "timeout_secs": 1});
+    assert_eq!(fixture.request(wait.clone())["status"], "pending");
+    assert_eq!(pasted(home), "npm_aB3dE5gH7jK9mN2pQ4rS6tU8");
+
+    // The user hands over the downloaded file in the app instead.
+    let value = format!(
+        "-----BEGIN {} KEY-----\nabc\n-----END {0} KEY-----",
+        "PRIVATE"
+    );
+    let answer = json!({"type": "Answer", "request_id": id, "value": value, "file": "AuthKey_ABC123DEF4.p8"});
+    assert_eq!(fixture.request(answer.clone())["status"], "stored");
+    assert!(fixture.request(answer)["error"].is_string());
+    assert_eq!(
+        fixture.request(json!({"type": "List"}))["secrets"][0]["note"],
+        "Key ID: ABC123DEF4"
     );
 }

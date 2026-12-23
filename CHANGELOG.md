@@ -2,6 +2,16 @@
 
 The app shows the lines of every newer version before you update.
 
+## 0.1.8
+
+- Requests now open in **your default browser**, such as Safari, Zen or Firefox, where you are already signed in. Copy the new key, and Keyferry asks whether to save it. There is nothing to set up.
+- The app asks once which browser you use: your default browser, Chrome with the extension, or a separate Chrome.
+- Open requests are **visible in the app and the menu bar**, with the values to enter. Open the page again, choose a downloaded key file, or cancel.
+- A lost page no longer blocks your agent: when it asks again, the page opens again.
+- Several agents can ask at once. Their requests wait in line.
+- Keyferry retries on its own when the browser, the vault or the background service does not respond at once.
+- Google Chrome is no longer required.
+
 ## 0.1.7
 
 - Your agent stores keys it creates itself, for example a signing key, **straight in the vault** and deletes the file. You no longer copy anything by hand.

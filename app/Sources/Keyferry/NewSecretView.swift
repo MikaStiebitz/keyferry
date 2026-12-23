@@ -37,6 +37,7 @@ struct NewSecretView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
+                if let request = model.request { RequestCard(request: request) }
                 SecretCard(provider: kind, name: name.isEmpty ? "New Secret" : name, daysLeft: expires.map { Day.count(from: .now, to: $0) }, height: 160) {
                     if cleanValue.isEmpty { Text("Paste a key and Keyferry tells you what it is.") } else { MaskedValue() }
                 } action: {

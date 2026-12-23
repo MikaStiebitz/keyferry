@@ -10,13 +10,13 @@ macro_rules! say {
 mod app_bridge;
 mod approval;
 mod audit;
+mod browser;
 mod chrome;
 mod client;
 mod clipboard;
 mod daemon;
 mod date;
 mod detect;
-mod everyday;
 mod github;
 mod keychain;
 mod manager;

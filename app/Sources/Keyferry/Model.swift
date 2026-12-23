@@ -73,8 +73,10 @@ struct Activity: Decodable, Identifiable, Hashable {
 }
 
 enum Request: Encodable, Sendable {
-    case status, list, listApprovals, browser
-    case setBrowser(everyday: Bool)
+    case status, list, listApprovals, browser, openRequest
+    case setBrowser(BrowserChoice.Browser)
+    case answer(request: String, value: String, file: String)
+    case cancelRequest(String)
     case history(limit: Int)
     case detect(value: String)
     case add(name: String, value: String, expiresOn: Date?, note: String, project: String,
@@ -87,7 +89,8 @@ enum Request: Encodable, Sendable {
     case forgetApproval(key: String)
 
     private enum Key: String, CodingKey {
-        case type, limit, value, name, note, key, project, environment, everyday
+        case type, limit, value, name, note, key, project, environment, browser, file
+        case requestID = "request_id"
         case expiresOn = "expires_on"
     }
 
@@ -98,9 +101,18 @@ enum Request: Encodable, Sendable {
         case .list: try box.encode("List", forKey: .type)
         case .listApprovals: try box.encode("ListApprovals", forKey: .type)
         case .browser: try box.encode("Browser", forKey: .type)
-        case .setBrowser(let everyday):
+        case .openRequest: try box.encode("OpenRequest", forKey: .type)
+        case .setBrowser(let browser):
             try box.encode("SetBrowser", forKey: .type)
-            try box.encode(everyday, forKey: .everyday)
+            try box.encode(browser, forKey: .browser)
+        case .answer(let request, let value, let file):
+            try box.encode("Answer", forKey: .type)
+            try box.encode(request, forKey: .requestID)
+            try box.encode(value, forKey: .value)
+            try box.encode(file, forKey: .file)
+        case .cancelRequest(let request):
+            try box.encode("CancelRequest", forKey: .type)
+            try box.encode(request, forKey: .requestID)
         case .history(let limit):
             try box.encode("History", forKey: .type)
             try box.encode(limit, forKey: .limit)
@@ -159,6 +171,8 @@ final class VaultModel {
     private(set) var approvals: [Approval] = []
     private(set) var history: [Activity] = []
     private(set) var copied: Copied?
+    /// What an agent waits for.
+    private(set) var request: OpenRequest?
     private(set) var busy = false
     var failure: String?
     var pane: Pane?
@@ -233,11 +247,14 @@ final class VaultModel {
         struct Secrets: Decodable { let secrets: [Secret] }
         struct Approvals: Decodable { let approvals: [Approval] }
         struct History: Decodable { let history: [Activity] }
+        struct Open: Decodable { let request: OpenRequest? }
         do {
             async let list: Secrets = ask(.list)
             async let allowed: Approvals = ask(.listApprovals)
             async let recent: History = ask(.history(limit: 300))
-            let (newSecrets, newApprovals, newHistory) = try await (list, allowed, recent)
+            async let open: Open = ask(.openRequest)
+            let (newSecrets, newApprovals, newHistory, newOpen) = try await (list, allowed, recent, open)
+            if request != newOpen.request { request = newOpen.request }
             if secrets != newSecrets.secrets { secrets = newSecrets.secrets }
             if approvals != newApprovals.approvals { approvals = newApprovals.approvals }
             if history.map(\.time) != newHistory.history.map(\.time) { history = newHistory.history }
@@ -313,7 +330,12 @@ final class VaultModel {
     }
 
     func browser() async throws -> BrowserChoice { try await ask(.browser) }
-    func useEverydayChrome(_ on: Bool) async throws -> BrowserChoice { try await ask(.setBrowser(everyday: on)) }
+    func use(_ browser: BrowserChoice.Browser) async throws -> BrowserChoice { try await ask(.setBrowser(browser)) }
+
+    func answer(_ request: OpenRequest, value: String, file: String) async {
+        _ = await perform(.answer(request: request.requestId, value: value, file: file))
+    }
+    func cancel(_ request: OpenRequest) async { _ = await perform(.cancelRequest(request.requestId)) }
 
     func startDaemon() async {
         phase = .loading

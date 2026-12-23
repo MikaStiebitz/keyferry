@@ -27,6 +27,9 @@ const ALLOWED: &[&str] = &[
     "ForgetApproval",
     "Browser",
     "SetBrowser",
+    "OpenRequest",
+    "Answer",
+    "CancelRequest",
 ];
 
 #[derive(Deserialize)]

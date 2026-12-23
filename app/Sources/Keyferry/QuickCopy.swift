@@ -31,6 +31,7 @@ struct QuickCopy: View {
 
     private var list: some View {
         VStack(spacing: 10) {
+            if let request = model.request { RequestCard(request: request, compact: true) }
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
                 TextField("Search", text: $search, prompt: Text("Copy a secret"))
@@ -117,6 +118,6 @@ private struct QuickRow: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .animation(.smooth(duration: 0.15), value: hovered)
-        .accessibilityLabel("\(secret.name) kopieren, \(secret.kind.name)\(secret.environment.map { ", \($0.name)" } ?? "")")
+        .accessibilityLabel("Copy \(secret.name), \(secret.kind.name)\(secret.environment.map { ", \($0.name)" } ?? "")")
     }
 }

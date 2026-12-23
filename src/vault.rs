@@ -4,6 +4,8 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::PathBuf,
     sync::Arc,
+    thread,
+    time::Duration,
 };
 
 use anyhow::{Result, anyhow, ensure};
@@ -211,7 +213,17 @@ impl Vault {
         let secret = Arc::new(secret);
         let mut next = self.secrets.clone();
         next.push(Arc::clone(&secret));
-        self.persist(&next, &self.approvals.clone())?;
+        // Services show a new key only once, so do not give up at the first hiccup.
+        let approvals = self.approvals.clone();
+        let mut saved = self.persist(&next, &approvals);
+        for _ in 0..2 {
+            if saved.is_ok() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(150));
+            saved = self.persist(&next, &approvals);
+        }
+        saved?;
         self.secrets.push(secret);
         Ok(())
     }

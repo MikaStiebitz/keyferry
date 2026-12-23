@@ -46,7 +46,7 @@
   <section class="route">
     <h2>A click and a fingerprint from you. Your agent does the rest.</h2>
     <ol>
-      <li><h3>Your agent asks</h3><p>It needs a key to go on. Chrome opens the right page and Keyferry fills in the form.</p></li>
+      <li><h3>Your agent asks</h3><p>It needs a key to go on. Keyferry opens the right page in your browser.</p></li>
       <li><h3>You create the key</h3><p>You check what it may do and click the button on the page.</p></li>
       <li><h3>Keyferry takes the key</h3><p>It goes from the page straight into the encrypted vault. The agent only gets its name.</p></li>
       <li><h3>The command runs</h3><p>Touch ID shows you a new command once. If the key turns up in the output, it is replaced.</p></li>
@@ -55,7 +55,7 @@
       <p><span>agent uses</span><code>GH_TOKEN = github-docs-1</code></p>
       <p><span>agent reads</span><code>token: <mark>[keyferry:github-docs-1]</mark></code></p>
     </div>
-    <p class="note">This works on GitHub and on any other website: Stripe, Cloudflare, OpenAI, and also Apple, where the key is a file. On some pages you set a menu yourself. You sign in on your own, or let Keyferry use the Chrome where you already are. Your agent never sees the page.</p>
+    <p class="note">This works on GitHub and on any other website: Stripe, Cloudflare, OpenAI, and also Apple, where the key is a file. It opens in your own browser, where you are usually signed in already. In Chrome, Keyferry can also fill in the form. Your agent never sees the page.</p>
   </section>
 
   <section class="vault">
@@ -72,7 +72,7 @@
     <div class="ways">
       <div>
         <h3>Download the app</h3>
-        <p>Drag Keyferry into your Applications folder, open it and click “Install”. It brings its own Chrome extension and sets up Claude Code and Codex for all your projects.</p>
+        <p>Drag Keyferry into your Applications folder, open it and click “Install”. It sets up Claude Code and Codex for all your projects.</p>
         <p><a class="button" href="https://github.com/MikaStiebitz/keyferry/releases/latest/download/Keyferry.dmg">Download for Mac</a></p>
         <!-- notarized: remove this paragraph -->
         <p class="note">Apple is still checking this version. Until that is done, macOS blocks the first start: allow it under System Settings, Privacy &amp; Security, “Open Anyway”.</p>
@@ -82,7 +82,7 @@
         <div class="copy"><code>curl -fsSL https://github.com/MikaStiebitz/keyferry/releases/latest/download/install.sh | bash</code><button type="button">Copy</button></div>
         <h3>Or let your agent do it</h3>
         <div class="copy"><code>Install Keyferry by following https://github.com/MikaStiebitz/keyferry and check it with `keyferry doctor`.</code><button type="button">Copy</button></div>
-        <p class="note">You need Google Chrome so your agent can request keys.</p>
+        <p class="note">It works with any browser. The extension for Chrome is optional.</p>
       </div>
     </div>
   </section>

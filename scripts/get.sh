@@ -6,7 +6,6 @@ main() {
   fail() { echo "✗ $*" >&2; exit 1; }
   [[ "$(uname -sm)" == "Darwin @ARCH@" ]] || fail "This package is for Macs with @ARCH@."
   [[ "$(sw_vers -productVersion | cut -d . -f 1)" -ge 26 ]] || fail "Keyferry needs macOS 26."
-  [[ -d "/Applications/Google Chrome.app" ]] || fail "Google Chrome is missing in /Applications."
 
   folder="$(mktemp -d)"
   trap 'rm -rf "$folder"' EXIT
