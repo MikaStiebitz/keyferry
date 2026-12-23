@@ -30,7 +30,7 @@
     <h1>Your agent stops when it needs an API key.</h1>
     <p class="lead">Keyferry gets it going again, and it never sees the key.</p>
     <div class="actions">
-      <a class="button" href="https://github.com/MikaStiebitz/keyferry/releases/latest/download/Keyferry.zip">Download for Mac</a>
+      <a class="button" href="https://github.com/MikaStiebitz/keyferry/releases/latest/download/Keyferry.dmg">Download for Mac</a>
       <a class="quiet" href="#install">or install from the terminal</a>
     </div>
     <p class="needs">Free and open source. For Claude Code and Codex, on macOS 26 with Apple silicon.</p>
@@ -46,8 +46,8 @@
   <section class="route">
     <h2>A click and a fingerprint from you. Your agent does the rest.</h2>
     <ol>
-      <li><h3>Your agent asks</h3><p>It needs a GitHub token to read pull requests. Chrome opens with the form filled in.</p></li>
-      <li><h3>You click “Generate token”</h3><p>You see which permissions it gets and until which day.</p></li>
+      <li><h3>Your agent asks</h3><p>It needs a key to go on. Chrome opens the right page and Keyferry fills in the form.</p></li>
+      <li><h3>You create the key</h3><p>You check what it may do and click the button on the page.</p></li>
       <li><h3>Keyferry takes the key</h3><p>It goes from the page straight into the encrypted vault. The agent only gets its name.</p></li>
       <li><h3>The command runs</h3><p>Touch ID shows you a new command once. If the key turns up in the output, it is replaced.</p></li>
     </ol>
@@ -55,7 +55,7 @@
       <p><span>agent uses</span><code>GH_TOKEN = github-docs-1</code></p>
       <p><span>agent reads</span><code>token: <mark>[keyferry:github-docs-1]</mark></code></p>
     </div>
-    <p class="note">This works on its own for GitHub today. For Stripe, OpenAI, Cloudflare and about 40 other kinds of keys, you create the key and paste it once. Your agent takes it from there.</p>
+    <p class="note">This works on GitHub and on any other website: Stripe, Cloudflare, OpenAI, and also Apple, where the key is a file. On some pages you set a menu yourself. You sign in on your own, and your agent never sees the page.</p>
   </section>
 
   <section class="vault">
@@ -72,17 +72,17 @@
     <div class="ways">
       <div>
         <h3>Download the app</h3>
-        <p>Open Keyferry and click “Install”. It starts the background service, brings its own Chrome extension and sets up Claude Code and Codex.</p>
-        <p><a class="button" href="https://github.com/MikaStiebitz/keyferry/releases/latest/download/Keyferry.zip">Download for Mac</a></p>
+        <p>Drag Keyferry into your Applications folder, open it and click “Install”. It brings its own Chrome extension and sets up Claude Code and Codex for all your projects.</p>
+        <p><a class="button" href="https://github.com/MikaStiebitz/keyferry/releases/latest/download/Keyferry.dmg">Download for Mac</a></p>
         <!-- notarized: remove this paragraph -->
-        <p class="note">Apple has not checked this version yet, so macOS blocks the first start. You can allow it under System Settings, Privacy &amp; Security, “Open Anyway”.</p>
+        <p class="note">Apple is still checking this version. Until that is done, macOS blocks the first start: allow it under System Settings, Privacy &amp; Security, “Open Anyway”.</p>
       </div>
       <div>
         <h3>From the terminal</h3>
         <div class="copy"><code>curl -fsSL https://github.com/MikaStiebitz/keyferry/releases/latest/download/install.sh | bash</code><button type="button">Copy</button></div>
         <h3>Or let your agent do it</h3>
         <div class="copy"><code>Install Keyferry by following https://github.com/MikaStiebitz/keyferry and check it with `keyferry doctor`.</code><button type="button">Copy</button></div>
-        <p class="note">You need Google Chrome so your agent can request GitHub tokens.</p>
+        <p class="note">You need Google Chrome so your agent can request keys.</p>
       </div>
     </div>
   </section>

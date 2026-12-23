@@ -2,11 +2,11 @@
 
 ## Goal
 
-An AI can request GitHub tokens, store them under a name and use them for commands, without the value ending up in the transcript, in MCP replies, in logs or in plain text on disk. The human has the same vault as a Mac app: add, copy, replace, revoke approvals.
+An AI can request keys from GitHub and any other website, store them under a name and use them for commands, without the value ending up in the transcript, in MCP replies, in logs or in plain text on disk. The human has the same vault as a Mac app: add, copy, replace, revoke approvals.
 
 **What it protects against:** accidental leaks. The AI may propose any command that uses a secret, and the human approves every new command with Touch ID. An approved malicious command can send the value anywhere. This design does not protect against that.
 
-**Not included:** fetching keys automatically from services other than GitHub, rotation, team features, `.env` export. The human adds keys for other services.
+**Not included:** creating keys without a human, rotation, team features, `.env` export.
 
 ## Approaches
 
@@ -15,7 +15,7 @@ An AI can request GitHub tokens, store them under a name and use them for comman
 | Any command, with approval (chosen) | Works with every CLI right away. Does not protect against an approved malicious command. |
 | Fixed targets only, such as `api.github.com` | Holds even against a manipulated AI, but needs separate work for each service. |
 | Writing to a `.env` file | Rejected: the AI can read the file. |
-| The AI drives the GitHub page | Rejected: the form can be filled in through its URL, and signing in needs the human anyway. |
+| The AI drives the page itself | Rejected: it would see the key. It names the page and the form fields, the extension fills them in, and the human clicks. |
 
 Instead of four separate programs there is one signed program with several modes. That keeps checking the peer simple.
 
@@ -33,7 +33,7 @@ One signed Rust program, `keyferry`:
 
 In addition:
 
-- a Chrome extension (Manifest V3), only for the GitHub settings and the sign-in pages before them
+- a Chrome extension (Manifest V3), loaded only into Keyferry's own Chrome profile, and idle on every page unless a request is open
 - a SwiftUI app with a menu bar menu
 - a skill that tells agents when and how to use Keyferry
 
@@ -56,13 +56,26 @@ If the human closes the window, the request counts as cancelled.
 5. The daemon stores it encrypted and confirms. The page shows a success message, and Chrome closes shortly after.
 6. If storing fails or the daemon does not answer, the token stays hidden. The human can try again or show it.
 
+## Requesting a key from any other website
+
+`request_secret` takes a name, an `https://` address, form fields (visible label and value) and optionally a project, an environment and a last day.
+
+- **Nothing goes back to the AI.** It learns only whether the key was stored. It does not see the page, not even error messages.
+- **Filling in** happens only on the exact host of the request, each field once, never passwords or files. Nothing is submitted. Fields that were not found are listed for the human.
+- **The human picks the key,** with a real click in the panel (scripts on the page cannot click it, it sits in a closed shadow root): a key recognized on the page by its shape, or what was copied last. If that does not look like a key, the panel asks again. The page does not notice that the clipboard is read, and it is emptied afterwards.
+- **Downloads** of this Chrome go into a folder with mode 0700. If a request is open and the file is a key (private key or a known shape), it goes into the vault and is deleted. Everything else moves on to the Downloads folder. This is the one moment a key lies on the disk in plain text, because Chrome writes it there: about 50 milliseconds.
+- **Apple:** the key ID comes from the file name, the issuer ID from the page. Neither is secret, both go into the note.
+
+A GitHub request accepts values only from `https://github.com`, whatever page is open.
+
 ## Running a command
 
 1. The MCP tool `run_with_secrets` takes `argv` as a list, a working directory, a mapping from environment variables to secret names, and a timeout.
 2. The approval key is a hash over the secret IDs, variable names, resolved program path, SHA-256 of the program, `argv` and working directory. Unknown: Touch ID with the full command shown. Confirmed: remembered until the secret is removed or the approval is revoked. An open prompt only holds up new commands. If the caller is gone, nothing is asked and nothing is started.
 3. The daemon starts the process itself, without a shell, with a minimal environment and its own process group.
 4. The output is fully redacted before it is shortened: all stored values raw, as Base64 (all three alignments, also URL-safe), hex, URL-encoded and JSON-escaped (each in the spellings of common libraries). PEM blocks are recognized line by line, passwords in connection URLs also on their own. If the output ends in the middle of a secret, its beginning is hidden.
-5. Unknown secrets are recognized as well (`detect.rs`): about 45 provider patterns, private keys, and random values assigned to a telling name such as `API_KEY`.
+5. For programs that read a key only from a file, `as_files` gives a variable the path of a file instead. It lies on a drive in memory (mode 0700, 512 KiB) that is removed when the command ends. The approval distinguishes both ways.
+6. Unknown secrets are recognized as well (`detect.rs`): about 45 provider patterns, private keys, and random values assigned to a telling name such as `API_KEY`.
 
 ## Your own secrets
 
@@ -75,6 +88,14 @@ If the human closes the window, the request counts as cancelled.
 A secret belongs to at most one project and has at most one environment (development, test, staging, production). The agent also sees the name, project, environment and note. Changing them needs no approval: the value and the approvals are not affected. The environment does not stop a command, but the Touch ID prompt shows it.
 
 The app suggests the environment from the kind and the name of the key. Several keys of one provider in the same project sit under one entry in the sidebar.
+
+## Rule for the agents
+
+Setup writes a short rule that applies to all projects: `~/.claude/rules/keyferry.md` and, between two marker lines, a section in `~/.codex/AGENTS.md`. Only this section is ever changed. Uninstalling removes both.
+
+## Updates
+
+The app asks the GitHub API once a day for newer releases, without any data about the user, and shows their changes. Only a click downloads anything. The app accepts the download if the checksum fits, the version is the announced one and the signature belongs to the developer who signed the running copy.
 
 ## App lock
 
