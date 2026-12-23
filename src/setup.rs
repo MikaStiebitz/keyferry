@@ -1,10 +1,13 @@
 //! Installation, removal and self-check for the current user.
 
 use std::{
-    ffi::OsStr,
+    ffi::{CString, OsStr},
     fs::{self, DirBuilder, OpenOptions},
     io::{self, Read, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink},
+    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{LazyLock, mpsc},
@@ -29,25 +32,47 @@ const HOST: &str = "dev.keyferry.host";
 /// Everything outside the base directory.
 struct Home {
     agent: PathBuf,
-    app: PathBuf,
+    /// In the Applications folder of the Mac, and in the one of this user.
+    apps: [PathBuf; 2],
     link: PathBuf,
     claude_skill: PathBuf,
     codex_skill: PathBuf,
+    /// Claude Code reads every file in its rules folder.
+    claude_rule: PathBuf,
+    /// Codex reads this one file, which may hold rules of the user too.
+    codex_rules: PathBuf,
 }
 
 impl Home {
     fn new(_paths: &Paths) -> Result<Self> {
         #[cfg(feature = "testing")]
-        let home = _paths.base.join("home");
+        let (home, applications) = (_paths.base.join("home"), _paths.base.join("Applications"));
         #[cfg(not(feature = "testing"))]
-        let home = crate::paths::user()?.home;
+        let (home, applications) = (crate::paths::user()?.home, PathBuf::from("/Applications"));
         Ok(Self {
             agent: home.join(format!("Library/LaunchAgents/{LABEL}.plist")),
-            app: home.join("Applications/Keyferry.app"),
+            apps: [applications, home.join("Applications")]
+                .map(|folder| folder.join("Keyferry.app")),
             link: home.join(".local/bin/keyferry"),
             claude_skill: home.join(".claude/skills/keyferry"),
             codex_skill: home.join(".codex/skills/keyferry"),
+            claude_rule: home.join(".claude/rules/keyferry.md"),
+            codex_rules: home.join(".codex/AGENTS.md"),
         })
+    }
+
+    /// Where the app belongs. Without rights for the common folder it is the user's own.
+    fn app(&self) -> &Path {
+        let [shared, own] = &self.apps;
+        let writable = |folder: &Path| {
+            CString::new(folder.as_os_str().as_bytes())
+                .is_ok_and(|folder| unsafe { libc::access(folder.as_ptr(), libc::W_OK) } == 0)
+        };
+        if shared.parent().is_some_and(writable) {
+            shared
+        } else {
+            own
+        }
     }
 }
 
@@ -350,14 +375,13 @@ pub fn setup(arguments: &[&str]) -> Result<()> {
     )?;
     let app = app_around(&options.from)?;
     if let Some(app) = &app {
-        if options.launchd {
-            // An open window of the old version would keep running next to the new one.
-            let program = home.app.join("Contents/MacOS/Keyferry");
-            let pattern = format!("^{}$", regex::escape(&program.to_string_lossy()));
-            quiet(Command::new("/usr/bin/pkill").args(["-f", &pattern]));
+        // Dragged into the right folder, it is already where it belongs.
+        if app != home.app() {
+            replace_folder(app, home.app())?;
         }
-        if *app != home.app {
-            replace_folder(app, &home.app)?;
+        // Two copies would only be confusing. A leftover one does no harm.
+        for old in home.apps.iter().filter(|old| *old != home.app()) {
+            let _ = remove(old);
         }
     }
     if home.link.parent().is_some_and(Path::is_dir) && replaceable(&home.link, &binary) {
@@ -379,27 +403,83 @@ pub fn setup(arguments: &[&str]) -> Result<()> {
     println!("✓ Keyferry is installed.");
 
     let skill = fs::read(options.from.join("skills/keyferry/SKILL.md"))?;
+    let rule = fs::read_to_string(options.from.join("skills/rule.md"))?;
     for (wanted, client, name, target) in [
         (options.claude, "claude", "Claude Code", &home.claude_skill),
         (options.codex, "codex", "Codex", &home.codex_skill),
     ] {
         if wanted || (options.find_agents && installed(client)) {
             write(&target.join("SKILL.md"), &skill, 0o644)?;
+            if client == "claude" {
+                write(&home.claude_rule, rule.as_bytes(), 0o644)?;
+            } else {
+                set_section(&home.codex_rules, Some(&rule))?;
+            }
             register(client, &binary)?;
-            println!("✓ {name} knows Keyferry (MCP server and skill). New sessions will use it.");
+            println!(
+                "✓ {name} knows Keyferry (MCP server, skill and a rule for all projects). New sessions will use it."
+            );
         }
     }
     if app.is_some() {
         println!(
             "  Open the vault: open {}",
-            quote(&home.app.to_string_lossy())
+            quote(&home.app().to_string_lossy())
         );
         if options.launchd {
+            // An open window of the old version would keep running next to the new one.
+            for app in &home.apps {
+                let program = app.join("Contents/MacOS/Keyferry");
+                let pattern = format!("^{}$", regex::escape(&program.to_string_lossy()));
+                quiet(Command::new("/usr/bin/pkill").args(["-f", &pattern]));
+            }
             // `-n`, because the app that started this setup may still be running.
-            quiet(Command::new("/usr/bin/open").arg("-n").arg(&home.app));
+            quiet(Command::new("/usr/bin/open").arg("-n").arg(home.app()));
         }
     }
     Ok(())
+}
+
+const SECTION: [&str; 2] = ["<!-- keyferry:start -->", "<!-- keyferry:end -->"];
+
+/// Replaces our own section of a file that belongs to the user, or takes it out.
+fn set_section(file: &Path, text: Option<&str>) -> Result<()> {
+    // Many people link such files to a folder of their own.
+    let file = &file.canonicalize().unwrap_or_else(|_| file.to_owned());
+    let old = match fs::read_to_string(file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        found => found.with_context(|| format!("Could not read: {}", file.display()))?,
+    };
+    let [start, end] = SECTION;
+    let (before, after) = match old.split_once(start) {
+        Some((before, rest)) => (
+            before,
+            rest.split_once(end)
+                .with_context(|| format!("{} has no line {end}", file.display()))?
+                .1,
+        ),
+        None => (old.as_str(), ""),
+    };
+    let section = text.map(|text| format!("{start}\n{}\n{end}", text.trim()));
+    let new = [
+        before.trim_end(),
+        section.as_deref().unwrap_or(""),
+        after.trim(),
+    ]
+    .into_iter()
+    .filter(|part| !part.trim().is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n");
+    if new.trim() == old.trim() {
+        return Ok(());
+    }
+    if new.is_empty() {
+        return remove(file);
+    }
+    let mode = file
+        .metadata()
+        .map_or(0o644, |found| found.permissions().mode() & 0o777);
+    write(file, format!("{new}\n").as_bytes(), mode)
 }
 
 /// Free, already ours, or a link that leads nowhere.
@@ -495,6 +575,8 @@ pub fn uninstall(arguments: &[&str]) -> Result<()> {
             let _ = fs::remove_dir(skill);
         }
     }
+    remove(&home.claude_rule)?;
+    set_section(&home.codex_rules, None)?;
     if home
         .link
         .read_link()
@@ -504,8 +586,10 @@ pub fn uninstall(arguments: &[&str]) -> Result<()> {
     }
     for path in [
         &home.agent,
-        &home.app,
+        &home.apps[0],
+        &home.apps[1],
         &paths.extension,
+        &paths.incoming,
         &paths.base.join("bin"),
         &host_manifest(&paths),
     ] {
@@ -582,4 +666,62 @@ pub fn doctor() -> Result<bool> {
         }
     }
     Ok(checks.iter().all(|(_, passed, _)| *passed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn section_leaves_the_rest_of_the_file_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let (real, file) = (
+            folder.path().join("real.md"),
+            folder.path().join("AGENTS.md"),
+        );
+        symlink(&real, &file).unwrap();
+        fs::write(&real, "# Mine\n\nBe kind.\n").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+        set_section(&file, Some("one\n")).unwrap();
+        let text = fs::read_to_string(&real).unwrap();
+        let [start, end] = SECTION;
+        assert_eq!(text, format!("# Mine\n\nBe kind.\n\n{start}\none\n{end}\n"));
+
+        fs::write(&real, format!("{text}\nLater rule.\n")).unwrap();
+        set_section(&file, Some("two")).unwrap();
+        let text = fs::read_to_string(&real).unwrap();
+        assert!(text.contains("two") && !text.contains("one") && text.ends_with("Later rule.\n"));
+        assert_eq!(real.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+
+        set_section(&file, None).unwrap();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "# Mine\n\nBe kind.\n\nLater rule.\n"
+        );
+        assert!(file.symlink_metadata().unwrap().is_symlink());
+
+        // A damaged section is for the user to look at.
+        fs::write(&real, format!("{start}\nhalf")).unwrap();
+        assert!(set_section(&file, Some("two")).is_err());
+        assert_eq!(fs::read_to_string(&real).unwrap(), format!("{start}\nhalf"));
+
+        let new = folder.path().join("new.md");
+        set_section(&new, None).unwrap();
+        assert!(!new.exists());
+        set_section(&new, Some("one")).unwrap();
+        set_section(&new, None).unwrap();
+        assert!(!new.exists());
+    }
+
+    #[test]
+    fn all_parts_have_the_same_version() {
+        let manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../extension/manifest.json")).unwrap();
+        assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
+        assert!(include_str!("../app/Info.plist").contains(concat!(
+            "<string>",
+            env!("CARGO_PKG_VERSION"),
+            "</string>"
+        )));
+    }
 }
