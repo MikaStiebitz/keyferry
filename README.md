@@ -4,10 +4,11 @@
 
 # Keyferry
 
-**Your agent sets up its keys and uses them. Without ever seeing them.**
+### Stop setting up API keys by hand.
 
-Stop copying tokens into `.env` files that every agent reads.<br>
-With Keyferry, Claude Code and Codex request, store and use keys through a vault on your Mac.
+**Your agent does it, without ever seeing them.**
+
+Claude Code and Codex request, store and use keys through a vault on your Mac. You approve with Touch ID.
 
 <img src="assets/problem.svg" width="100%" alt="Today you create the GitHub token by hand, copy it and paste it into the .env file, where the agent reads it. With Keyferry the agent requests the token, Chrome opens with the form filled in, you click Generate token, and the agent only gets a name.">
 
