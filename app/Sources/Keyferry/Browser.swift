@@ -119,6 +119,7 @@ struct BrowserSettings: View {
 /// So this leads through the one time it takes.
 struct ExtensionSteps: View {
     let choice: BrowserChoice
+    @State private var copied = false
     @State private var failure: String?
 
     var body: some View {
@@ -126,10 +127,12 @@ struct ExtensionSteps: View {
             step(1, "Open Chrome's extensions page and turn on “Developer mode” at the top right. Leave it on, or Chrome turns the extension off.") {
                 Button("Open Page") { open("chrome://extensions/") }
             }
-            step(2, "Drag the folder “extension” from the Finder onto that page.") {
-                Button("Show Folder") {
-                    NSWorkspace.shared.activateFileViewerSelecting(
-                        [URL(filePath: choice.extension, directoryHint: .isDirectory)])
+            // Dragging the folder there only works sometimes: without developer mode, or
+            // next to the page, Chrome lists its files instead.
+            step(2, "Copy the path. Then click “Load unpacked” at the top left of that page, press ⌘⇧G, paste the path, press Return and click “Select”.") {
+                Button(copied ? "Copied" : "Copy Path") {
+                    NSPasteboard.general.clearContents()
+                    copied = NSPasteboard.general.setString(choice.extension, forType: .string)
                 }
             }
             HStack(spacing: 8) {

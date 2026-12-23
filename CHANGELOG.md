@@ -2,6 +2,10 @@
 
 The app shows the lines of every newer version before you update.
 
+## 0.1.9
+
+- Adding the extension to Chrome no longer depends on dragging a folder, which Chrome sometimes only opened as a list of files. The app now copies the path for “Load unpacked”.
+
 ## 0.1.8
 
 - Requests now open in **your default browser**, such as Safari, Zen or Firefox, where you are already signed in. Copy the new key, and Keyferry asks whether to save it. There is nothing to set up.
