@@ -4,12 +4,12 @@
 
 # Keyferry
 
-**Your agent uses your keys without ever seeing them.**
+**Your agent sets up its keys and uses them. Without ever seeing them.**
 
-The moment an AI agent reads your `.env`, your live keys are in the chat.<br>
-Keyferry is a vault for the Mac that gives Claude Code and Codex names instead of keys.
+Stop copying tokens into `.env` files that every agent reads.<br>
+With Keyferry, Claude Code and Codex request, store and use keys through a vault on your Mac.
 
-<img src="assets/problem.svg" width="100%" alt="Without Keyferry the agent reads the .env file and the live Stripe key ends up in the chat. With Keyferry the agent only uses the name stripe-live-shop, you approve with Touch ID, and only the command gets the key.">
+<img src="assets/problem.svg" width="100%" alt="Today you create the GitHub token by hand, copy it and paste it into the .env file, where the agent reads it. With Keyferry the agent requests the token, Chrome opens with the form filled in, you click Generate token, and the agent only gets a name.">
 
 **[Install in one line](#install)** · [How it works](#how-it-works) · [Security](#security)
 
@@ -28,6 +28,14 @@ Keyferry is a vault for the Mac that gives Claude Code and Codex names instead o
 <img src="assets/flow.svg" width="100%" alt="The agent only sends a name. Keyferry asks you with Touch ID, starts the command with the real value and returns the redacted output.">
 
 If a key shows up in the output, the agent reads `[keyferry:stripe-live-shop]` instead. It never reaches the chat.
+
+### What runs on its own
+
+| | GitHub | Stripe, OpenAI, Cloudflare and others |
+|---|---|---|
+| Creating the key | Your agent asks, Chrome opens with the form filled in, you click “Generate token” | You create it in the dashboard |
+| Storing it | The extension puts it straight into the vault | You paste it once, Keyferry recognizes the provider |
+| Using it | Your agent, by name | Your agent, by name |
 
 ## Install
 
@@ -78,9 +86,13 @@ If you have an Apple certificate, the script signs with it. Without one, as with
 3. The agent wants to run `gh pr list`. Touch ID shows you the whole command.
 4. From now on, exactly this command runs in this folder without asking.
 
-**You add keys for other services yourself.** <kbd>⌘</kbd><kbd>N</kbd>, paste, save. Keyferry recognizes about 45 kinds of keys by their shape and more providers by name, and suggests a name for you.
+**Keys for other services** you still create yourself, and paste them once. <kbd>⌘</kbd><kbd>N</kbd>, paste, save. Keyferry recognizes about 45 kinds of keys by their shape and more providers by name, and suggests a name for you.
 
 > Deploy this with `cloudflare-shop` from Keyferry.
+
+**Your agent can also set keys at other places,** for example as a secret for GitHub Actions. The value goes from the vault straight into the command:
+
+> Set `stripe-test-shop` from Keyferry as `STRIPE_API_KEY` in the GitHub Actions secrets of this repo.
 
 **When you need a key yourself,** copy it from the key icon in the menu bar. The clipboard is empty again after 30 seconds.
 

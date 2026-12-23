@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 330" role="img" aria-labelledby="t">
-  <title id="t">Without Keyferry the agent reads the .env file and the live Stripe key ends up in the chat. With Keyferry the agent only uses the name stripe-live-shop, you approve with Touch ID, and the output is redacted.</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 372" role="img" aria-labelledby="t">
+  <title id="t">Today you create the GitHub token by hand, copy it and paste it into the .env file, where the agent reads it. With Keyferry the agent requests the token, Chrome opens with the form filled in, you click Generate token, and the agent only gets a name.</title>
   <style>
     text { font: 14px -apple-system, "Segoe UI", system-ui, sans-serif; fill: #e6e8ee; }
     .code { font: 13px ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
@@ -9,29 +9,33 @@
     .good { fill: #c3b5ff; }
     .foot { font-weight: 600; }
   </style>
-  <rect x=".5" y=".5" width="429" height="329" rx="16" fill="#151b23" stroke="#5c3036"/>
-  <text class="head" x="24" y="36">Without Keyferry</text>
+  <rect x=".5" y=".5" width="429" height="371" rx="16" fill="#151b23" stroke="#5c3036"/>
+  <text class="head" x="24" y="36">Today</text>
   <path d="M1 56h428" stroke="#2a313c"/>
-  <text class="code soft" x="24" y="88">&gt; List our Stripe products</text>
-  <text class="code" x="24" y="120">● Read .env</text>
-  <rect x="38" y="134" width="368" height="30" rx="6" fill="#4a2026"/>
-  <text class="code bad" x="50" y="154">STRIPE_API_KEY=sk_live_51Hx9…</text>
-  <text class="code" x="24" y="194">● stripe products list</text>
-  <text class="code soft" x="38" y="218">3 products</text>
-  <path d="M1 248h428" stroke="#2a313c"/>
-  <text class="foot bad" x="24" y="278">Your live key is now in the chat.</text>
-  <text class="soft" x="24" y="302">Also in the log on your disk and at the AI provider.</text>
+  <text class="code soft" x="24" y="88">&gt; List my open pull requests</text>
+  <text class="code" x="24" y="118">● I need a GitHub token for that.</text>
+  <text x="38" y="150">You open the GitHub settings</text>
+  <text x="38" y="174">You fill in the form and pick the permissions</text>
+  <text x="38" y="198">You copy the token</text>
+  <text x="38" y="222">You paste it into .env, and the agent reads it</text>
+  <rect x="38" y="238" width="368" height="30" rx="6" fill="#4a2026"/>
+  <text class="code bad" x="50" y="258">GH_TOKEN=github_pat_11AB…</text>
+  <path d="M1 290h428" stroke="#2a313c"/>
+  <text class="foot bad" x="24" y="320">You do the work, and the key is in the chat.</text>
+  <text class="soft" x="24" y="344">Also in the log on your disk and at the AI provider.</text>
 
-  <rect x="450.5" y=".5" width="429" height="329" rx="16" fill="#151b23" stroke="#5b3df0"/>
+  <rect x="450.5" y=".5" width="429" height="371" rx="16" fill="#151b23" stroke="#5b3df0"/>
   <text class="head" x="474" y="36">With Keyferry</text>
   <path d="M451 56h428" stroke="#2a313c"/>
-  <text class="code soft" x="474" y="88">&gt; List our Stripe products</text>
-  <text class="code" x="474" y="120">● Keyferry: stripe products list</text>
-  <rect x="488" y="134" width="368" height="30" rx="6" fill="#2c2358"/>
-  <text class="code good" x="500" y="154">STRIPE_API_KEY=stripe-live-shop</text>
-  <text class="code" x="474" y="194">✓ You approved it with Touch ID</text>
-  <text class="code soft" x="488" y="218">3 products</text>
-  <path d="M451 248h428" stroke="#2a313c"/>
-  <text class="foot good" x="474" y="278">Your agent only knows a name.</text>
-  <text class="soft" x="474" y="302">Only the command gets the key.</text>
+  <text class="code soft" x="474" y="88">&gt; List my open pull requests</text>
+  <text class="code" x="474" y="118">● Keyferry: request a GitHub token</text>
+  <text x="488" y="150">Chrome opens with the form filled in</text>
+  <text x="488" y="174">You pick the repositories and click “Generate”</text>
+  <text x="488" y="198">The token goes straight into the vault</text>
+  <text x="488" y="222">You approve the command with Touch ID</text>
+  <rect x="488" y="238" width="368" height="30" rx="6" fill="#2c2358"/>
+  <text class="code good" x="500" y="258">GH_TOKEN=github-docs-1</text>
+  <path d="M451 290h428" stroke="#2a313c"/>
+  <text class="foot good" x="474" y="320">Your agent does the work and only knows a name.</text>
+  <text class="soft" x="474" y="344">Only the command gets the key.</text>
 </svg>

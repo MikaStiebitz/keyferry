@@ -23,6 +23,7 @@ Keyferry keeps the user's secrets in a local vault. You work with names such as 
 - There is no shell. For pipes or variables use `["/bin/sh", "-c", "..."]` and refer to the secret as `"$NAME"`.
 - The user confirms every new combination of command, folder and secret with Touch ID. Later runs of exactly the same command pass without a prompt, so keep command lines stable: put changing input data in files, not in arguments. If you edit a script that an approved command runs, tell the user what changed before you run it again: the approval covers the command line, not the script's content.
 - Say in one sentence what a command does before you start it. The user sees the full command in the prompt.
+- To set a secret at another place, pipe it into the tool that stores it: `["/bin/sh", "-c", "printf %s \"$STRIPE_API_KEY\" | gh secret set STRIPE_API_KEY --repo owner/name"]`. `vercel env add NAME production` and `wrangler secret put NAME` read the value the same way. Do this only when the user asked for it, and never pass the value as an argument.
 - For a dev server or test run that reads its configuration from the environment, start the program itself through `run_with_secrets`. Commands end after at most 600 seconds.
 
 | Program | Variable |
@@ -36,7 +37,7 @@ Keyferry keeps the user's secrets in a local vault. You work with names such as 
 
 ## Rules
 
-- Never print, encode, split, log or write a secret to a file, and never build a command whose purpose is to reveal one. Output is redacted, but do not rely on it.
+- Never print, encode, split, log or write a secret to a file (piping it into a tool that stores it, as shown above, is fine), and never build a command whose purpose is to reveal one. Output is redacted, but do not rely on it.
 - Do not read `.env` files, shell history, the keychain or the clipboard to find a value.
 - If the user pastes a key into the chat, do not repeat or use it. Suggest replacing it, because it is now in the transcript.
 - If an approval is denied, stop and ask. Do not try a variant of the command.
