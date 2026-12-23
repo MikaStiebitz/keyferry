@@ -15,12 +15,30 @@ globalThis.KeyferryForm = class KeyferryForm {
   static TRIES = 3;
   static PAUSE = 400;
 
-  #open;
+  // Words that change what a choice means. A match that brings one along is none.
+  static TRICKY = /^(no|not|none|never|without|except|all|any|every|full|admin|write|delete|unlimited|kein|keine|alle|nie|ohne)$/;
+
+  #fill = {};
+  #open = new Map();
   #done = new Map(); // label → whether it is still set
   #tries = new Map(); // label → how often, and when last
+  #seen = new Map(); // name of a menu → what it offered while it was open
 
   constructor(fill) {
-    this.#open = new Map(Object.entries(fill));
+    this.update(fill);
+  }
+
+  // The agent corrected its request. What is set already stays.
+  update(fill) {
+    for (const label of this.#done.keys()) if (fill[label] !== this.#fill[label]) this.#done.delete(label);
+    this.#open = new Map(Object.entries(fill).filter(([label]) => !this.#done.has(label)));
+    this.#tries.clear();
+    this.#fill = { ...fill };
+  }
+
+  // Nothing was named, so nothing can be missing.
+  get empty() {
+    return Object.keys(this.#fill).length === 0;
   }
 
   // What is still for the human to set, as [label, value].
@@ -43,9 +61,7 @@ globalThis.KeyferryForm = class KeyferryForm {
     let changed = false;
     let again = false;
     if (this.#open.size === 0) return { changed, again };
-    const controls = [...root.querySelectorAll(`${KeyferryForm.CONTROLS},${KeyferryForm.SWITCHES}`)].filter(
-      (control) => !control.disabled && control.getAttribute('aria-disabled') !== 'true' && !control.readOnly && control.getAttribute('role') !== 'combobox',
-    );
+    const controls = KeyferryForm.controls(root);
     let choices;
     for (const [label, value] of this.#open) {
       const control = KeyferryForm.find(controls, label);
@@ -63,6 +79,60 @@ globalThis.KeyferryForm = class KeyferryForm {
     return { changed, again };
   }
 
+  static controls(root) {
+    return [...root.querySelectorAll(`${KeyferryForm.CONTROLS},${KeyferryForm.SWITCHES}`)].filter((control) =>
+      !control.disabled && control.getAttribute('aria-disabled') !== 'true' && !control.readOnly &&
+      control.getAttribute('role') !== 'combobox');
+  }
+
+  // What the agent has to know to correct its request: names and options, never
+  // what somebody entered.
+  describe(root) {
+    const shown = (element) => element.checkVisibility() || [...(element.labels ?? [])].some((label) => label.checkVisibility());
+    const choices = KeyferryForm.choices(root);
+    const boxes = choices.map(({ box }) => box);
+    const single = KeyferryForm.controls(root).filter((control) => shown(control) && control.type !== 'search' &&
+      control.type !== 'radio' && !boxes.includes(control) &&
+      !(KeyferryForm.state(control) !== control.value && boxes.some((box) => box.matches('[role=menu],[role=listbox],[role=radiogroup]') && box.contains(control))));
+    const all = [
+      ...single.map((control) => ({
+        names: KeyferryForm.names(control),
+        heading: KeyferryForm.heading(control),
+        required: control.required === true,
+        options: control.tagName === 'SELECT' ? [...control.options].map((option) => option.textContent.trim())
+          : typeof KeyferryForm.state(control) === 'boolean' ? ['yes', 'no'] : [],
+      })),
+      ...choices.filter(({ box }) => shown(box)).map(({ names, heading, options, box }) => ({
+        names,
+        heading,
+        required: box.getAttribute('aria-required') === 'true',
+        options: options.length ? options.map((option) => option.names[0]) : this.#seen.get(names[0]) ?? [],
+      })),
+    ].filter(({ names, heading }) => names.length || heading);
+    const count = new Map();
+    for (const { names } of all) count.set(names[0], (count.get(names[0]) ?? 0) + 1);
+    const fields = all.map(({ names, heading, required, options }) => ({
+      names, heading, required, options: [...new Set(options.filter(Boolean))],
+      name: !names.length ? heading : count.get(names[0]) > 1 && heading && heading !== names[0] ? `${heading} › ${names[0]}` : names[0],
+    }));
+    const about = (label) => {
+      for (const way of KeyferryForm.ways(label)) {
+        const hits = fields.filter(way);
+        if (hits.length) return hits;
+      }
+      return [];
+    };
+    const named = new Set([...this.#done.keys()].flatMap(about));
+    const missing = [...this.#open.keys(), ...[...this.#done].filter(([, check]) => !check()).map(([label]) => label)];
+    const not_set = missing.flatMap((label) => {
+      const hits = about(label);
+      hits.forEach((hit) => named.add(hit));
+      if (!hits.length) return [{ name: label, options: [], here: false }];
+      return hits.map(({ name, options }) => ({ name: hits.length > 1 ? name : label, options, here: true }));
+    });
+    return { not_set, other_fields: fields.filter((field) => !named.has(field)).map(({ name, options, required }) => ({ name, options, required })) };
+  }
+
   #finish(label, check) {
     this.#open.delete(label);
     this.#done.set(label, check);
@@ -70,6 +140,9 @@ globalThis.KeyferryForm = class KeyferryForm {
 
   #choose(choices, label, value) {
     const { choice, options, near } = KeyferryForm.match(choices, label, value);
+    for (const entry of near) {
+      if (entry.open && entry.options.length) this.#seen.set(entry.names[0], entry.options.map((option) => option.names[0]));
+    }
     if (options?.every((option) => option.picked())) {
       this.#finish(label, () => options.every((option) => option.picked()));
       return 'set';
@@ -125,7 +198,8 @@ globalThis.KeyferryForm = class KeyferryForm {
 
   // An exact label wins. A label that only begins the same must be the only one.
   static find(controls, label) {
-    const wanted = KeyferryForm.plain(label);
+    const { wanted, heading } = KeyferryForm.split(label);
+    if (heading) controls = controls.filter((control) => KeyferryForm.heading(control) === heading);
     const exact = controls.find((control) => KeyferryForm.names(control).includes(wanted));
     if (exact) return exact;
     const close = controls.filter((control) =>
@@ -147,12 +221,11 @@ globalThis.KeyferryForm = class KeyferryForm {
     }
     let next = value;
     if (control.tagName === 'SELECT') {
-      const wanted = KeyferryForm.plain(value);
-      const option = [...control.options].find(
-        (entry) => KeyferryForm.plain(entry.textContent) === wanted || KeyferryForm.plain(entry.value) === wanted,
-      );
-      if (!option) return false;
-      next = option.value;
+      const options = [...control.options].filter((option) => !option.disabled)
+        .map((option) => ({ option, names: [KeyferryForm.plain(option.textContent), KeyferryForm.plain(option.value)].filter(Boolean) }));
+      const found = KeyferryForm.best(options, value);
+      if (!found) return false;
+      next = found.option.value;
     }
     KeyferryForm.write(control, next);
     return control.value === next;
@@ -264,15 +337,54 @@ globalThis.KeyferryForm = class KeyferryForm {
     return '';
   }
 
+  static words(text) {
+    return text.split(/[^\p{L}\p{N}@/._-]+/u).filter(Boolean);
+  }
+
+  // The same text, or the only option that begins with it or has all of its words.
+  static best(options, text) {
+    const wanted = KeyferryForm.plain(text);
+    const exact = options.find((option) => option.names.includes(wanted));
+    if (exact) return exact;
+    const words = KeyferryForm.words(wanted);
+    if (!words.length) return undefined;
+    const means = (name) => KeyferryForm.words(name).every((word) => words.includes(word) || !KeyferryForm.TRICKY.test(word));
+    for (const way of [
+      (name) => name.startsWith(`${wanted} `),
+      (name) => { const has = KeyferryForm.words(name); return words.every((word) => has.includes(word)); },
+    ]) {
+      const close = options.filter((option) => option.names.some((name) => way(name) && means(name)));
+      if (close.length) return close.length === 1 ? close[0] : undefined;
+    }
+    return undefined;
+  }
+
+  // "Organizations › Permissions" is the field under that heading.
+  static split(label) {
+    const parts = label.split(/\s[›>]\s/).map(KeyferryForm.plain);
+    return parts.length === 2 && parts.every(Boolean) ? { heading: parts[0], wanted: parts[1] } : { wanted: KeyferryForm.plain(label) };
+  }
+
+  static ways(label) {
+    const { wanted, heading } = KeyferryForm.split(label);
+    if (heading) {
+      const under = (choice) => choice.heading === heading;
+      return [
+        (choice) => under(choice) && choice.names.includes(wanted),
+        (choice) => under(choice) && choice.names.some((name) => name.startsWith(`${wanted} `)),
+      ];
+    }
+    return [
+      ({ names }) => names.includes(wanted),
+      ({ names }) => names.some((name) => name.startsWith(`${wanted} `)),
+      ({ heading: above }) => above === wanted,
+      ({ names }) => names.some((name) => wanted.startsWith(`${name} `)),
+    ];
+  }
+
   // The options that a value names: one, or several with commas between them.
   static offered(choice, value) {
-    const pick = (text) => {
-      const wanted = KeyferryForm.plain(text);
-      const exact = choice.options.filter((option) => option.names.includes(wanted));
-      if (exact.length) return exact[0];
-      const close = choice.options.filter((option) => option.names.some((name) => name.startsWith(`${wanted} `)));
-      return close.length === 1 ? close[0] : undefined;
-    };
+    const pick = (text) => KeyferryForm.best(choice.options, text);
     const whole = pick(value);
     if (whole) return [whole];
     const parts = value.split(',').map((part) => part.trim()).filter(Boolean).map(pick);
@@ -282,15 +394,8 @@ globalThis.KeyferryForm = class KeyferryForm {
   // Several choices may carry the same name. The first way of matching that finds
   // the value decides, and only if it finds it once. A wrong right is worse than none.
   static match(choices, label, value) {
-    const wanted = KeyferryForm.plain(label);
-    const ways = [
-      ({ names }) => names.includes(wanted),
-      ({ names }) => names.some((name) => name.startsWith(`${wanted} `)),
-      ({ heading }) => heading === wanted,
-      ({ names }) => names.some((name) => wanted.startsWith(`${name} `)),
-    ];
     const near = [];
-    for (const way of ways) {
+    for (const way of KeyferryForm.ways(label)) {
       const named = choices.filter(way);
       const hits = named.map((choice) => ({ choice, options: KeyferryForm.offered(choice, value) }))
         .filter(({ options }) => options);

@@ -54,7 +54,7 @@ An update replaces the program while agent sessions are open. macOS then no long
 Requests open in one of three places (`browser.rs`). The user chooses: the default browser, their Chrome with the extension, or Keyferry's own Chrome. The steps here describe the own Chrome, where closing the window cancels the request. The next sections describe the other two.
 
 1. The MCP tool `request_github_token` takes a name, permissions, a lifetime (1 to 366 days, 30 by default, or an exact last day) and optionally a description and an owner.
-2. The daemon creates a request with a random ID (valid for 15 minutes, and for at least 5 more whenever the agent waits for it) and starts Chrome with its own profile and `--remote-debugging-pipe`. Through this private pipe it loads the extension and opens `https://github.com/settings/personal-access-tokens/new?...`.
+2. The daemon creates a request with a random ID (valid for 15 minutes, and for at least 5 more whenever the agent waits for it or, for up to an hour, the user has the page in front of them) and starts Chrome with its own profile and `--remote-debugging-pipe`. Through this private pipe it loads the extension and opens `https://github.com/settings/personal-access-tokens/new?...`.
 3. The human signs in, picks the repositories and clicks “Generate token”.
 4. The content script sees the token through a MutationObserver, hides it everywhere in the DOM at once and sends it through the service worker to the native host and the daemon.
 5. The daemon stores it encrypted and confirms. The page shows a success message, and Chrome closes shortly after.
@@ -64,8 +64,9 @@ Requests open in one of three places (`browser.rs`). The user chooses: the defau
 
 `request_secret` takes a name, an `https://` address, form fields (visible label and value) and optionally a project, an environment and a last day.
 
-- **Nothing goes back to the AI.** It learns only whether the key was stored. It does not see the page, not even error messages.
-- **Filling in** happens only on the exact host of the request, each field once, never passwords or files. It covers inputs, menus, radio buttons, switches and lists of checkboxes, also those a website built itself. A field is found by its label, or by the heading above it. If a name fits several fields that offer the value, none is set. Plain menu commands are never used, only options. Nothing is submitted, except in full auto. Fields that were not found are listed for the human.
+- **The AI never gets a key, only a report about the form.** While the request is open, it learns the address without its query, the names and options of fields, the labels of buttons and the error messages of the form. Without that it could not correct a wrong field. What is in a field is never sent, and once the key was asked for, only the state is, unless the form came back with an error. The daemon shortens every text and cuts out whatever could be a key. About other websites, such as a sign-in page, the AI learns only their host. The names can include those of the user's own projects or organizations.
+- **The report is data.** A website writes these texts and could try to give orders in them. The reply says so, and what an agent can do with them is small: change `fill` and `press` of its own request.
+- **Filling in** happens only on the exact host of the request, each field once, never passwords or files. It covers inputs, menus, radio buttons, switches and lists of checkboxes, also those a website built itself. A field is found by its label, or by the heading above it. If a name fits several fields that offer the value, none is set, and the agent is told their names. An option is taken if it is the only one with the same words, unless it adds one that changes the meaning, such as “all”, “write” or “no”. Plain menu commands are never used, only options. Nothing is submitted, except in full auto. Fields that were not found are listed for the human.
 - **The human picks the key,** with a real click in the panel (scripts on the page cannot click it, it sits in a closed shadow root): a key recognized on the page by its shape, or what was copied last. If that does not look like a key, the panel asks again. The page does not notice that the clipboard is read, and it is emptied afterwards.
 - **Downloads** of this Chrome go into a folder with mode 0700. If a request is open and the file is a key (private key or a known shape), it goes into the vault and is deleted. Everything else moves on to the Downloads folder. This is the one moment a key lies on the disk in plain text, because Chrome writes it there: about 50 milliseconds.
 - **Apple:** the key ID comes from the file name, the issuer ID from the page. Neither is secret, both go into the note.
@@ -75,10 +76,11 @@ Requests open in one of three places (`browser.rs`). The user chooses: the defau
 Off by default. The switch lives inside the encrypted vault, because there no other program can change it, and turning it on needs Touch ID. An agent could start the bridge of the app, but not confirm this.
 
 1. It applies to requests with form fields, in Chrome. The extension creates the key only when every field is set and still holds the value.
-2. The extension finds the button itself, the agent has no say in it: exactly one visible button that names both an act of creating and a key, or an act of creating on a page whose address is about keys. Labels such as “Delete” or “Buy” are never pressed. If there are several, the human clicks.
-3. A countdown of 3 seconds shows the values, with “Stop”. After that the button is pressed once per request, even if the page loads again.
-4. The key is stored without a click if exactly one key of a known shape appears that was not on the page before. Otherwise the panel asks.
-5. In the default browser, a copied key is stored without asking if its shape is known.
+2. The extension finds the button itself: exactly one visible button that names both an act of creating and a key, or an act of creating on a page whose address is about keys. If there are several, the agent can name one of them.
+3. The agent can name buttons on the way to the form (`press`, at most eight). The extension presses one only on the website of the request, if exactly one has that label, and if the label is about creating, keys or going on, such as “Next”. Links must lead to the same website. Labels such as “Delete”, “Revoke”, “Buy”, “Authorize” or “Show” are never pressed, whoever names them, and nothing next to a payment form is.
+4. A countdown of 3 seconds shows the values, with “Stop”. After that the button is pressed once, even if the page loads again. If the website rejects the form, the agent can correct it, and the button may be pressed again, at most three times per request.
+5. The key is stored without a click if exactly one key of a known shape appears that was not on the page before. Otherwise the panel asks.
+6. In the default browser, a copied key is stored without asking if its shape is known.
 
 What is weaker: nobody looks at the rights that the agent asked for. Running commands still needs approval, so an agent cannot use a new key unseen.
 
@@ -98,9 +100,12 @@ What is weaker than in the other two: the form is not filled in, and clipboard m
 
 ## When something goes wrong
 
-- **The page is gone:** the same request again (same name) opens it again and keeps its ID. The agent is told so in `next_step` and with every `pending`.
+- **The page is gone:** the same request again (same name) brings it to the front, or opens it again, and keeps its ID. If the agent only corrects the request, the open page takes over the change, without a second tab. The agent is told so in `next_step` and with every `pending`.
 - **Several agents at once:** up to eight more requests wait in line. The next one opens when the open one ends.
 - **The extension does not answer** within 25 seconds: the default browser opens, until the extension says hello again. The same happens if Keyferry's own Chrome cannot be started twice in a row.
+- **The Touch ID window loses the focus** to another app: macOS then leaves it on screen, but no longer reads the sensor. Keyferry opens it again, up to three times, and not while the user types or clicks. This never counts as an answer.
+- **Chrome loads the extension again** while a page is open: the extension connects the open tabs of the request again.
+- **Keyferry is being updated** while a page saves a key: the extension and its helper try again for a while.
 - **The daemon restarts** while an agent waits: waiting and listing are asked again, up to twice. Nothing else is repeated on its own.
 - **The vault cannot be written:** three attempts, because a service shows a new key only once.
 - **The user changes the browser** while a request is open: the request moves there.

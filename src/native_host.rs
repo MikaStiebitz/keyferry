@@ -28,6 +28,13 @@ const FRESH: Duration = Duration::from_secs(120);
 enum Message {
     Current {
         origin: String,
+        #[serde(default)]
+        visible: bool,
+    },
+    Report {
+        request_id: String,
+        origin: String,
+        page: Value,
     },
     Capture {
         request_id: String,
@@ -83,6 +90,8 @@ pub fn allow(manifest: &Path, binary: &Path) -> Result<()> {
 
 pub fn serve(caller: &str) -> Result<()> {
     ensure!(caller == origin(), "Unknown extension");
+    // An update takes the daemon away for a moment. A new key must not get lost then.
+    client::stay_connected()?;
     let reply = match read(&mut io::stdin().lock()).and_then(forward) {
         Ok(reply) => reply,
         Err(error) => json!({"ok": false, "message": error.to_string()}),
@@ -107,9 +116,21 @@ fn read(input: &mut impl Read) -> Result<Message> {
 
 fn forward(message: Message) -> Result<Value> {
     match message {
-        Message::Current { origin } => {
-            let request = client::request(json!({"type": "CurrentCapture", "origin": origin}))?;
+        Message::Current { origin, visible } => {
+            let request = client::request(
+                json!({"type": "CurrentCapture", "origin": origin, "visible": visible}),
+            )?;
             Ok(json!({"ok": true, "request": request}))
+        }
+        Message::Report {
+            request_id,
+            origin,
+            page,
+        } => {
+            client::request(json!({
+                "type": "Report", "request_id": request_id, "origin": origin, "page": page,
+            }))?;
+            Ok(json!({"ok": true}))
         }
         Message::Cancel { request_id } => {
             client::request(json!({"type": "CancelRequest", "request_id": request_id}))?;

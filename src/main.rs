@@ -23,6 +23,7 @@ mod manager;
 mod mcp;
 mod memory;
 mod native_host;
+mod page;
 mod paths;
 mod peer;
 mod process;

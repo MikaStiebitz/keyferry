@@ -120,9 +120,14 @@ const DASHBOARD = `<!doctype html><title>Keys</title><h1>Create a key</h1>
 
 // Built like the token page of npm: radio buttons, menus and a list that the page
 // makes itself, some of which only appear after another choice.
+const LIST = `<!doctype html><title>Tokens</title><h1>Access tokens</h1>
+  <button onclick="fetch('/wiped')">Delete all tokens</button>
+  <button id="new">Generate new token</button><div id="kinds" hidden>
+  <a href="/tokens/new?strict">Granular access token</a><a href="/tokens/classic">Classic token</a></div>
+  <script>document.getElementById('new').onclick = () => { document.getElementById('kinds').hidden = false; };</script>`;
 const TOKENS = `<!doctype html><title>New token</title><h1>New token</h1><p id="earlier"></p>
   <form id="f" onsubmit="return false"><h2>General</h2>
-  <label for="tn">Token name *</label><input id="tn" required>
+  <label for="tn">Token name *</label><input id="tn" required><p id="why"></p>
   <button type="button" role="switch" aria-checked="false" aria-label="Bypass 2FA" id="sw">off</button>
   <button type="button">Add IP Range</button>
   <h2 id="ps">Packages and scopes</h2>
@@ -160,7 +165,7 @@ const TOKENS = `<!doctype html><title>New token</title><h1>New token</h1><p id="
         }
       });
     };
-    for (const [label, value] of [['No access', 'No access'], ['Read only', 'Read only'], ['Read and write (publish and stage)', 'Read and write'], ['Read and write (stage only)', 'Read and write (stage only)']])
+    for (const [label, value] of [['No access', 'No access'], ['Read only', 'Read only'], ['Read and write (publish and stage)', location.search ? 'publish' : 'Read and write'], ['Read and write (stage only)', 'Read and write (stage only)']])
       radio(at('perm'), 'perm', label, value, () => value !== 'No access' && more());
     // One keeps its options in the page, the other one only while it is open.
     const menu = (id, label, options, lazy) => {
@@ -186,6 +191,12 @@ const TOKENS = `<!doctype html><title>New token</title><h1>New token</h1><p id="
     fetch('/key').then((r) => r.json()).then(({ earlier }) => { at('earlier').textContent = earlier; });
     at('gen').onclick = async () => {
       state.clicks += 1; state.name = at('tn').value;
+      if (location.search && state.name === 'deploy') {
+        at('tn').setAttribute('aria-invalid', 'true'); at('tn').setAttribute('aria-describedby', 'why');
+        at('why').textContent = 'This name is taken.';
+        return;
+      }
+      at('tn').removeAttribute('aria-invalid');
       const { show } = await (await fetch('/key')).json();
       await fetch('/form', { method: 'POST', body: JSON.stringify(state) });
       at('out').textContent = show;
@@ -201,6 +212,8 @@ async function fakeGithub(kind, tls) {
     const html = (body) => res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(body);
     const json = (value) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     if (pathname === '/keys') html(DASHBOARD);
+    else if (pathname === '/tokens') html(LIST);
+    else if (pathname === '/wiped') { state.wiped = true; res.end(); }
     else if (pathname === '/tokens/new') html(TOKENS);
     else if (pathname === '/form') { state.form = JSON.parse(Buffer.concat(chunks)); state.forms = (state.forms ?? 0) + 1; res.end(); }
     else if (pathname === '/key') json(state.key);
@@ -405,10 +418,10 @@ const scenarios = {
 };
 
 // Clicks a button of the panel like a mouse does. Scripts cannot do that, not even ours.
-async function clickPanel(stack, label, copyFirst) {
+async function clickPanel(stack, label, copyFirst, tab) {
   const [port] = fs.readFileSync(path.join(stack.profile ?? path.join(stack.base, 'chrome-profile'), 'DevToolsActivePort'), 'utf8').split('\n');
   const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
-  const page = targets.find(({ type, url }) => type === 'page' && url.startsWith('https://') && !url.endsWith('?mine'));
+  const page = targets.find(({ id, type, url }) => type === 'page' && (!tab || id === tab) && url.startsWith('https://') && !url.endsWith('?mine'));
   const socket = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
   const replies = new Map();
@@ -423,6 +436,7 @@ async function clickPanel(stack, label, copyFirst) {
     return null;
   };
   try {
+    if (tab) await call('Page.bringToFront');
     if (copyFirst) {
       const { result } = await call('Runtime.evaluate', { expression: 'copyKey()', userGesture: true });
       if (!result.value) throw new Error('the page could not copy');
@@ -558,6 +572,78 @@ scenarios.everyday = async (stack) => {
   check(kind, 'another choice removes the permission', bridge({ type: 'SetBrowser', browser: 'default' }).browser === 'default'
     && !fs.existsSync(path.join(stack.profile, 'NativeMessagingHosts/dev.keyferry.host.json')));
 };
+// The agent does not know the website: it finds the way and corrects itself.
+scenarios.navigate = async (stack) => {
+  const kind = 'navigate';
+  const { bridge, pages } = await everydayChrome(stack);
+  bridge({ type: 'SetFullAuto', on: true });
+  const value = `sk_${'test'}_${alnum(40)}`;
+  stack.state.tokens.push(value);
+  stack.state.key = { show: `Your token: ${value}`, earlier: '' };
+  const ask = (fill, press) => stack.tool('request_secret', { name: 'npm-key', url: `https://${SHOP}/tokens`, project: 'Shop', fill, press });
+  const fill = { 'Token name': 'deploy', 'Packages and scopes': 'Read and write', 'Only select packages and scopes': 'yes', 'Select packages': 'two', Organizations: 'No access', Expiration: '90 days' };
+
+  const { request_id: id } = await ask(fill, ['Delete all tokens']);
+  const lost = (await waitFor(stack, id)).request;
+  check(kind, 'the agent learns that the form is elsewhere', lost.page?.state === 'fields_not_set' && lost.page.address === `https://${SHOP}/tokens`
+    && lost.page.buttons.includes('Generate new token') && !lost.page.buttons.some((name) => /delete/i.test(name)));
+  await ask(fill, ['Generate new token', 'Granular access token']);
+  const unclear = (await waitFor(stack, id)).request;
+  const permission = unclear.page?.not_set.find(({ name }) => name === 'Packages and scopes');
+  check(kind, `the agent learns the options ${JSON.stringify(unclear.page?.not_set)}`, unclear.page?.state === 'fields_not_set'
+    && unclear.page.not_set.length === 3 && permission?.options.includes('read and write (publish and stage)'));
+  check(kind, 'nothing is created yet', stack.state.forms === undefined);
+  const again = await ask({ ...fill, 'Packages and scopes': 'Read and write (publish)' }, ['Generate new token', 'Granular access token']);
+  check(kind, 'same request, same page', again.request_id === id && (await pages()).filter(({ url }) => url.startsWith('https:')).length === 1);
+  const refused = await until('the website refuses the name', async () => {
+    const { request } = await waitFor(stack, id);
+    return request.page?.state === 'not_accepted' && request;
+  }, 40_000);
+  check(kind, 'the agent learns why the form was not accepted', refused.page.messages.some((text) => text.includes('taken')));
+  await ask({ ...fill, 'Token name': 'deploy-2', 'Packages and scopes': 'Read and write (publish)' }, ['Generate new token', 'Granular access token']);
+  const listed = await until('key stored', async () => {
+    const reply = await waitFor(stack, id);
+    return reply.request.status !== 'pending' && reply;
+  }, 40_000);
+  const form = stack.state.form;
+  check(kind, `the corrected form creates the key ${JSON.stringify(form)}`, listed.request.status === 'stored' && form.name === 'deploy-2'
+    && form.perm === 'publish' && form.packages.join() === 'two' && form.orgs === 'No access' && form.days === '90 days');
+  check(kind, 'nothing else was pressed', form.bad === 0 && !stack.state.wiped && form.clicks === 2 && stack.state.forms === 1);
+};
+// The agent sends the same request again while the key is already on the page.
+scenarios.again = async (stack) => {
+  const kind = 'again';
+  const { pages } = await everydayChrome(stack);
+  const value = alnum(40);
+  stack.state.tokens.push(value);
+  stack.state.key = { copy: value };
+  const ask = () => stack.tool('request_secret', { name: 'shop-key', url: `https://${SHOP}/keys`, project: 'Shop', fill: { 'Token name': 'deploy' } });
+  const { request_id: id } = await ask();
+  await until('key on the page', () => stack.state.ready);
+  const [first] = await pages();
+  const again = await ask();
+  check(kind, 'it is still the same request', again.request_id === id);
+  await sleep(4000);
+  await clickPanel(stack, 'Save copied key', true, first.targetId);
+  const listed = await waitFor(stack, id);
+  check(kind, 'the page with the key can still save it', listed.request.status === 'stored');
+};
+// Chrome loads the extension again, for example after an update of Keyferry.
+scenarios.reload = async (stack) => {
+  const kind = 'reload';
+  const { call, pages } = await everydayChrome(stack);
+  const value = alnum(40);
+  stack.state.tokens.push(value);
+  stack.state.key = { copy: value };
+  const { request_id: id } = await stack.tool('request_secret', { name: 'shop-key', url: `https://${SHOP}/keys`, project: 'Shop', fill: { 'Token name': 'deploy' } });
+  await until('key on the page', () => stack.state.ready);
+  const [page] = await pages();
+  await call('Extensions.loadUnpacked', { path: fs.realpathSync(path.join(stack.base, 'extension')) });
+  await sleep(4000);
+  await clickPanel(stack, 'Save copied key', true, page.targetId);
+  const listed = await waitFor(stack, id);
+  check(kind, 'the open page can still save the key', listed.request.status === 'stored');
+};
 scenarios.everydayfile = async (stack) => {
   const kind = 'everydayfile';
   const { downloads } = await everydayChrome(stack);
@@ -583,8 +669,11 @@ scenarios.fullauto = async (stack) => {
   const ask = (name, fill) => stack.tool('request_secret', { name, url: `https://${SHOP}/tokens/new`, project: 'Shop', fill });
 
   const first = await ask('unclear', { 'Token name': 'deploy', Permissions: 'No access', Account: 'Delete account' });
-  await new Promise((resolve) => setTimeout(resolve, 7000));
+  const { request: unclear } = await waitFor(stack, first.request_id);
+  await sleep(3000);
   check(kind, 'creates nothing while a field is unclear', stack.state.forms === undefined);
+  check(kind, 'the agent learns which field is unclear', unclear.page?.state === 'fields_not_set'
+    && unclear.page.not_set.some(({ name }) => name === 'organizations'));
   bridge({ type: 'CancelRequest', request_id: first.request_id });
 
   const second = await ask('npm-key', {

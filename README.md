@@ -42,7 +42,7 @@ If a key shows up in the output, the agent reads `[keyferry:stripe-live-shop]` i
 
 If your agent creates a key itself, for example a signing key for your app, it stores the file straight in the vault and deletes it. You copy nothing.
 
-The page opens in [your own browser](#which-browser), where you are usually signed in already. Keyferry never sees your password, and your agent never sees the page.
+The page opens in [your own browser](#which-browser), where you are usually signed in already. Keyferry never sees your password, and your agent never sees the key. It only learns which fields the form has, so it can correct a wrong one.
 
 ## Install
 
@@ -72,7 +72,7 @@ You choose once, and can change it in the settings under “Browser”.
 - In your Chrome, Keyferry works only in the tab it opens for a request, and in tabs opened from there. It copies no cookies, passwords or history.
 - In your own browser, other extensions, AI agents that control it and clipboard managers can see a new key. If that worries you, take the separate Chrome: it has nothing but Keyferry in it.
 
-**Full auto** is optional and off until you turn it on in the settings under “Browser”, with Touch ID. In Chrome, Keyferry then fills in the form, creates the key and saves it, and you only sign in and enter codes.
+**Full auto** is optional and off until you turn it on in the settings under “Browser”, with Touch ID. In Chrome, Keyferry then finds its way to the form, fills it in, creates the key and saves it, and you only sign in and enter codes. If a field does not fit, your agent is told and corrects it.
 
 - It creates a key only if it could set every field your agent named, and if the page has exactly one button for it. Otherwise it waits for you, as usual.
 - A countdown of 3 seconds shows what it is about to create. “Stop” ends it.

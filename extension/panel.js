@@ -88,7 +88,7 @@ globalThis.keyferryPanel = (() => {
         ...buttons.map(([label, action]) => press(label, action)),
       );
     },
-    hide() { host?.remove(); },
+    hide() { host?.remove(); host = undefined; },
     // It may lie on top of the very button the human needs.
     move() {
       const left = host.style.left === '16px';

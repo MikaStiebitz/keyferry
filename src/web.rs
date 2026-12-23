@@ -1,5 +1,5 @@
-//! A key from the website of any service. The page can be anything, so nothing
-//! on it ever goes back to the agent, and the human picks what is stored.
+//! A key from the website of any service. The page can be anything: what the
+//! agent learns about it goes through `page`, and never holds a key.
 
 use std::{collections::BTreeMap, fs, path::Path, sync::LazyLock};
 
@@ -17,7 +17,8 @@ use crate::{
 };
 
 pub const APPLE_KEYS: &str = "https://appstoreconnect.apple.com";
-const FIELDS: usize = 12;
+const FIELDS: usize = 20;
+const PRESSES: usize = 8;
 
 static KEY_FILE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A(?:Auth|Api)Key_([A-Z0-9]{8,16})\.p8\z").unwrap());
@@ -51,6 +52,10 @@ pub struct WebRequest {
     /// Label of a form field and what goes into it.
     #[serde(default)]
     pub fill: BTreeMap<String, String>,
+    /// Labels of buttons on the way to the form. The extension presses only
+    /// those that lead to a key.
+    #[serde(default)]
+    pub press: Vec<String>,
     /// Calendar day, for example 2027-03-31.
     pub expires_on: Option<String>,
     #[serde(default)]
@@ -78,6 +83,14 @@ impl WebRequest {
                     .all(|text| !text.trim().is_empty() && valid_note(text)),
             "Fill at most {FIELDS} fields, each with a label and a value of one line"
         );
+        ensure!(
+            self.press.len() <= PRESSES
+                && self
+                    .press
+                    .iter()
+                    .all(|label| !label.trim().is_empty() && valid_note(label)),
+            "Press at most {PRESSES} buttons, each named by its label"
+        );
         date::expiry(self.expires_on.as_deref())?;
         self.project = clean_project(self.project.take())?;
         let invalid = || anyhow!("The address must be a public https:// page");
@@ -94,6 +107,15 @@ impl WebRequest {
         );
         self.host = host.to_owned();
         Ok(url)
+    }
+
+    /// Whether a page belongs to the website that the agent named.
+    pub fn is_own(&self, origin: &str) -> bool {
+        let bare = |host: &str| host.strip_prefix("www.").unwrap_or(host).to_owned();
+        Url::parse(origin)
+            .ok()
+            .and_then(|url| url.host_str().map(bare))
+            .is_some_and(|host| host == bare(&self.host))
     }
 
     /// The service, from the shape of the value or else from the website.

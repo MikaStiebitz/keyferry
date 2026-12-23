@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 use crate::{
     browser::Browser,
     github::TokenRequest,
+    page::PageReport,
     process,
     secret::SecretValue,
     vault::{Approval, Environment, Permissions, SecretMetadata},
@@ -66,6 +67,15 @@ pub enum Request {
     CurrentCapture {
         /// Where the page comes from. Chrome vouches for it, the page cannot choose it.
         origin: String,
+        /// The user has the page in front of them.
+        #[serde(default)]
+        visible: bool,
+    },
+    /// How far the page is, for the agent.
+    Report {
+        request_id: String,
+        origin: String,
+        page: PageReport,
     },
     Capture {
         request_id: String,
@@ -197,6 +207,10 @@ pub enum CaptureInfo<'a> {
         /// Regular expression for keys that can be recognized on a page.
         pattern: &'a str,
         auto: bool,
+        /// Buttons on the way to the form, for full auto.
+        press: &'a [String],
+        /// Goes up when the agent changes its request.
+        revision: u32,
     },
 }
 
@@ -260,6 +274,14 @@ pub enum Response<'a> {
     CaptureStatus {
         status: CaptureStatus,
         message: &'static str,
+    },
+    /// Still open, with what the page looks like.
+    Waiting {
+        status: CaptureStatus,
+        next_step: &'static str,
+        /// Written by a website.
+        page_note: &'static str,
+        page: &'a PageReport,
     },
     Hello {
         everyday: bool,

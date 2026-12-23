@@ -14,7 +14,7 @@
     try {
       return (await chrome.runtime.sendMessage(message)) ?? { ok: false };
     } catch {
-      return { ok: false };
+      return { ok: false, message: 'Keyferry was updated. Click “Show token”, copy it and add it in the Keyferry app (⌘N).' };
     }
   };
 
