@@ -72,6 +72,13 @@ You choose once, and can change it in the settings under “Browser”.
 - In your Chrome, Keyferry works only in the tab it opens for a request, and in tabs opened from there. It copies no cookies, passwords or history.
 - In your own browser, other extensions, AI agents that control it and clipboard managers can see a new key. If that worries you, take the separate Chrome: it has nothing but Keyferry in it.
 
+**Full auto** is optional and off until you turn it on in the settings under “Browser”, with Touch ID. In Chrome, Keyferry then fills in the form, creates the key and saves it, and you only sign in and enter codes.
+
+- It creates a key only if it could set every field your agent named, and if the page has exactly one button for it. Otherwise it waits for you, as usual.
+- A countdown of 3 seconds shows what it is about to create. “Stop” ends it.
+- The catch: your agent chooses the rights of the key, and nobody checks them first. Commands that use the key still need your approval.
+- On GitHub you still pick the repositories and click “Generate token”. In your default browser it only saves the key you copy, if Keyferry recognizes its shape.
+
 **If something goes wrong,** Keyferry carries on. Lost the page? “Open Page” in the app or the menu bar brings it back, and so does your agent when it asks again. If the Chrome extension does not answer within 25 seconds, your default browser opens. Several agents can ask at once: their requests wait in line and open one after the other.
 
 **It works in all your projects.** The installation adds a short rule for your agents: use Keyferry for every key, never ask for one in the chat. For Claude Code it is the file `~/.claude/rules/keyferry.md`, for Codex a marked section in `~/.codex/AGENTS.md`. The rest of that file stays as it is, and `keyferry uninstall` takes both out again.

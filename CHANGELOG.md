@@ -2,6 +2,12 @@
 
 The app shows the lines of every newer version before you update.
 
+## 0.1.10
+
+- Keyferry now fills in **the whole form** in Chrome: also radio buttons, menus, switches and lists of packages that a website built itself, such as on npm.
+- New and optional: **full auto**. In Chrome, Keyferry then fills in the form, creates the key and saves it, and you only sign in and enter codes. It is off until you turn it on in the settings under “Browser”.
+- The Chrome extension loads new versions by itself. For this one, restart Chrome once.
+
 ## 0.1.9
 
 - Adding the extension to Chrome no longer depends on dragging a folder, which Chrome sometimes only opened as a list of files. The app now copies the path for “Load unpacked”.

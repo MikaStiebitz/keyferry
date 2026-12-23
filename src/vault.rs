@@ -99,6 +99,8 @@ pub struct Approval {
 struct Contents {
     secrets: Vec<Secret>,
     approvals: Vec<Approval>,
+    #[serde(default)]
+    full_auto: bool,
 }
 
 #[derive(Serialize)]
@@ -112,6 +114,7 @@ struct DiskSecret<'a> {
 struct DiskContents<'a> {
     secrets: Vec<DiskSecret<'a>>,
     approvals: &'a [Approval],
+    full_auto: bool,
 }
 
 #[derive(Default)]
@@ -133,6 +136,7 @@ pub struct Vault {
     key: MasterKey,
     secrets: Vec<Arc<Secret>>,
     approvals: Vec<Approval>,
+    full_auto: bool,
     directory_sync_failed: bool,
 }
 
@@ -182,6 +186,7 @@ impl Vault {
             key,
             secrets: contents.secrets.into_iter().map(Arc::new).collect(),
             approvals: contents.approvals,
+            full_auto: contents.full_auto,
             directory_sync_failed: false,
         })
     }
@@ -196,6 +201,20 @@ impl Vault {
 
     pub fn secrets(&self) -> &[Arc<Secret>] {
         &self.secrets
+    }
+
+    /// Kept in here, because no other program can change it here.
+    pub fn full_auto(&self) -> bool {
+        self.full_auto
+    }
+
+    pub fn set_full_auto(&mut self, on: bool) -> Result<()> {
+        let before = std::mem::replace(&mut self.full_auto, on);
+        let saved = self.persist(&self.secrets.clone(), &self.approvals.clone());
+        if saved.is_err() {
+            self.full_auto = before;
+        }
+        saved
     }
 
     pub fn approvals(&self) -> &[Approval] {
@@ -298,6 +317,7 @@ impl Vault {
                 })
                 .collect(),
             approvals,
+            full_auto: self.full_auto,
         };
         let mut size = ByteCount::default();
         serde_json::to_writer(&mut size, &contents)

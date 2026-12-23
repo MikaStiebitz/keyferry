@@ -7,6 +7,8 @@ struct BrowserChoice: Decodable, Equatable {
     let browser: Browser
     /// The extension in the user's Chrome has answered.
     let connected: Bool
+    /// Creates and saves keys without asking.
+    let fullAuto: Bool
     /// The folder of the extension, for adding it by hand.
     let `extension`: String
     /// Opening it in Chrome makes the extension say hello.
@@ -79,6 +81,7 @@ struct BrowserSettings: View {
     @Environment(VaultModel.self) private var model
     @State private var choice: BrowserChoice?
     @State private var failure: String?
+    @State private var switching = false
 
     var body: some View {
         Section {
@@ -95,11 +98,37 @@ struct BrowserSettings: View {
                 .font(.callout).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+        Section {
+            Toggle(isOn: Binding { choice?.fullAuto == true } set: { fullAuto($0) }) {
+                Text("Full auto")
+                Text("Keyferry fills in the form, creates the key and saves it. You only sign in and enter codes.")
+            }
+            .disabled(choice == nil || switching)
+        } footer: {
+            Text(choice?.browser == .default
+                ? "Your default browser has no Keyferry extension. There, full auto only saves the key you copy, if Keyferry recognizes it."
+                : "Your agents then choose the rights of a new key, and nobody checks them first. You have 3 seconds to press Stop. Commands that use a key still need your approval.")
+                .font(.callout).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
         .task {
             while !Task.isCancelled {
-                if let now = try? await model.browser() { choice = now }
+                if !switching, let now = try? await model.browser() { choice = now }
                 try? await Task.sleep(for: .seconds(choice?.waiting == true ? 1 : 5))
             }
+        }
+    }
+
+    private func fullAuto(_ on: Bool) {
+        switching = true
+        Task {
+            do {
+                choice = try await model.fullAuto(on)
+                failure = nil
+            } catch {
+                failure = error.localizedDescription
+            }
+            switching = false
         }
     }
 

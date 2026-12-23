@@ -27,6 +27,7 @@ const ALLOWED: &[&str] = &[
     "ForgetApproval",
     "Browser",
     "SetBrowser",
+    "SetFullAuto",
     "OpenRequest",
     "Answer",
     "CancelRequest",

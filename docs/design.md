@@ -15,7 +15,7 @@ An AI can request keys from GitHub and any other website, store them under a nam
 | Any command, with approval (chosen) | Works with every CLI right away. Does not protect against an approved malicious command. |
 | Fixed targets only, such as `api.github.com` | Holds even against a manipulated AI, but needs separate work for each service. |
 | Writing to a `.env` file | Rejected: the AI can read the file. |
-| The AI drives the page itself | Rejected: it would see the key. It names the page and the form fields, the extension fills them in, and the human clicks. |
+| The AI drives the page itself | Rejected: it would see the key. It names the page and the form fields, the extension fills them in, and the human clicks (unless they turned on full auto). |
 
 Instead of four separate programs there is one signed program with several modes. That keeps checking the peer simple.
 
@@ -65,10 +65,22 @@ Requests open in one of three places (`browser.rs`). The user chooses: the defau
 `request_secret` takes a name, an `https://` address, form fields (visible label and value) and optionally a project, an environment and a last day.
 
 - **Nothing goes back to the AI.** It learns only whether the key was stored. It does not see the page, not even error messages.
-- **Filling in** happens only on the exact host of the request, each field once, never passwords or files. Nothing is submitted. Fields that were not found are listed for the human.
+- **Filling in** happens only on the exact host of the request, each field once, never passwords or files. It covers inputs, menus, radio buttons, switches and lists of checkboxes, also those a website built itself. A field is found by its label, or by the heading above it. If a name fits several fields that offer the value, none is set. Plain menu commands are never used, only options. Nothing is submitted, except in full auto. Fields that were not found are listed for the human.
 - **The human picks the key,** with a real click in the panel (scripts on the page cannot click it, it sits in a closed shadow root): a key recognized on the page by its shape, or what was copied last. If that does not look like a key, the panel asks again. The page does not notice that the clipboard is read, and it is emptied afterwards.
 - **Downloads** of this Chrome go into a folder with mode 0700. If a request is open and the file is a key (private key or a known shape), it goes into the vault and is deleted. Everything else moves on to the Downloads folder. This is the one moment a key lies on the disk in plain text, because Chrome writes it there: about 50 milliseconds.
 - **Apple:** the key ID comes from the file name, the issuer ID from the page. Neither is secret, both go into the note.
+
+## Full auto
+
+Off by default. The switch lives inside the encrypted vault, because there no other program can change it, and turning it on needs Touch ID. An agent could start the bridge of the app, but not confirm this.
+
+1. It applies to requests with form fields, in Chrome. The extension creates the key only when every field is set and still holds the value.
+2. The extension finds the button itself, the agent has no say in it: exactly one visible button that names both an act of creating and a key, or an act of creating on a page whose address is about keys. Labels such as “Delete” or “Buy” are never pressed. If there are several, the human clicks.
+3. A countdown of 3 seconds shows the values, with “Stop”. After that the button is pressed once per request, even if the page loads again.
+4. The key is stored without a click if exactly one key of a known shape appears that was not on the page before. Otherwise the panel asks.
+5. In the default browser, a copied key is stored without asking if its shape is known.
+
+What is weaker: nobody looks at the rights that the agent asked for. Running commands still needs approval, so an agent cannot use a new key unseen.
 
 A GitHub request accepts values only from `https://github.com`, whatever page is open.
 
@@ -102,7 +114,7 @@ Chrome does not allow remote control of the profile that people browse with, and
 3. The service worker answers only this tab and tabs opened from there. Every other page hears that no request is open, without the daemon being asked.
 4. Closing the last of these tabs, or quitting Chrome, cancels the request. After storing, only these tabs are closed.
 5. Downloads land in the user's Downloads folder. The extension passes on only the path of a finished download that came from one of the request's pages. The native host takes it if it is a key and at most two minutes old, and then deletes it.
-6. The extension runs from the folder that Keyferry installs. After an update, Chrome reads the new files the next time it starts, so an older extension must still work with a newer daemon.
+6. The extension runs from the folder that Keyferry installs. After an update, the extension loads itself again, once per version and never during a request. Until then an older extension must still work with a newer daemon.
 7. If nobody claims the request within 25 seconds, the default browser opens, and stays in use until the extension says hello again: when Chrome starts, or with “Check Again” in the settings.
 
 What is weaker than in Keyferry's own Chrome: other extensions, and AI agents that control this browser, can read a page that shows a new key.

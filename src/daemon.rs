@@ -57,6 +57,7 @@ const VALUE_MIN: usize = 8;
 
 const BY_HAND: &str = "The page is open in the user's own browser, where Keyferry cannot fill in the form. Tell the user which values to enter (enter_by_hand), which button creates the key, and to copy the new key there. Keyferry notices that and asks whether to save it. A key that is downloaded as a file is chosen in the Keyferry app. Never ask for the key in the chat. Then call list_secrets with wait_for_request. If the user cannot find the page, send the same request again: that opens it again.";
 const FILLED_IN: &str = "The page is open in Chrome with the form filled in. Tell the user what to check and which button creates the key. Then call list_secrets with wait_for_request. If the user cannot find the page, send the same request again: that opens it again.";
+const FULL_AUTO: &str = "The page is open in Chrome. The user has turned on full auto: Keyferry fills in the form, creates the key and stores it by itself. Tell the user only that it runs, and that they enter a password or code if the page asks for one. Call list_secrets with wait_for_request now. If it is still pending after a minute, Keyferry may not have found every field: tell the user what to set and which button creates the key.";
 const QUEUED: &str = "Another request is still open. This one waits in line, and its page opens by itself as soon as the other one ends. The user can finish or cancel the other one in the Keyferry app. Call list_secrets with wait_for_request.";
 
 struct OpenRequest {
@@ -146,7 +147,7 @@ struct Tab {
 }
 
 impl CaptureState {
-    fn pending(&self) -> Result<Vec<u8>> {
+    fn pending(&self, auto: bool) -> Result<Vec<u8>> {
         let open = self
             .open
             .as_ref()
@@ -157,7 +158,11 @@ impl CaptureState {
             status: CaptureStatus::Pending,
             expires_at: open.expires_at,
             enter_by_hand: open.wanted.fields().filter(|_| by_hand),
-            next_step: if by_hand { BY_HAND } else { FILLED_IN },
+            next_step: match (&open.wanted, by_hand) {
+                (_, true) => BY_HAND,
+                (Wanted::Web(web), false) if auto && !web.fill.is_empty() => FULL_AUTO,
+                _ => FILLED_IN,
+            },
         }))
     }
 
@@ -412,14 +417,19 @@ impl Daemon {
             open.wanted.name().to_owned(),
         );
         watch.asking = thread::Builder::new()
-            .spawn(move || daemon.offer(&id, &name, value, change))
+            .spawn(move || {
+                let sure = daemon.full_auto()
+                    && (detect::identify(value.expose()).is_some()
+                        || web::is_key_file(value.expose()));
+                daemon.offer(&id, &name, value, change, sure);
+            })
             .is_ok();
         true
     }
 
-    fn offer(&self, id: &str, name: &str, value: SecretValue, change: isize) {
+    fn offer(&self, id: &str, name: &str, value: SecretValue, change: isize, sure: bool) {
         let length = value.expose().trim().chars().count();
-        let save = self.approver.ask(
+        let save = sure || self.approver.ask(
             "Save the key you just copied?",
             &format!(
                 "Your agent asked for it as “{name}”. You copied {length} characters. Keyferry puts them in the vault and empties the clipboard. The agent never sees them."
@@ -558,7 +568,7 @@ impl Daemon {
             open.url = url.clone();
             open.renew(REQUEST_LIFETIME);
             self.show_again(&mut state);
-            return state.pending();
+            return state.pending(self.full_auto());
         }
         if let Some(queued) = state
             .waiting
@@ -607,7 +617,7 @@ impl Daemon {
         }
         state.close_at = None;
         state.open = Some(request);
-        state.pending()
+        state.pending(self.full_auto())
     }
 
     fn wait_request(&self, id: &str, timeout: u64) -> Result<Vec<u8>> {
@@ -697,6 +707,7 @@ impl Daemon {
         Ok(protocol::encode_response(&Response::Hello {
             everyday,
             waiting: everyday && matches!(&state.place, Place::Chrome(tab) if tab.chrome.is_none()),
+            version: env!("CARGO_PKG_VERSION"),
         }))
     }
 
@@ -719,9 +730,27 @@ impl Daemon {
         protocol::encode_response(&Response::Browser {
             browser: self.browser.get(),
             connected: self.browser.connected(),
+            full_auto: self.full_auto(),
             extension: &self.paths.extension,
             page: browser::page(),
         })
+    }
+
+    fn full_auto(&self) -> bool {
+        self.vault.lock().unwrap().full_auto()
+    }
+
+    fn set_full_auto(&self, on: bool) -> Result<Vec<u8>> {
+        if on && !self.full_auto() {
+            let _gate = self.approval_gate.lock().unwrap();
+            let reason = "turn on full auto. Keyferry then creates and saves the keys your agents request, without asking you";
+            ensure!(
+                self.approver.approve(reason) == ApprovalResult::Granted,
+                "Approval denied"
+            );
+        }
+        self.vault.lock().unwrap().set_full_auto(on)?;
+        Ok(self.browser_choice())
     }
 
     fn set_browser(&self, browser: Browser) -> Result<Vec<u8>> {
@@ -765,6 +794,7 @@ impl Daemon {
                     host: &web.host,
                     fill: &web.fill,
                     pattern: &detect::PAGE_PATTERN,
+                    auto: self.full_auto(),
                 },
             });
         Ok(protocol::encode_response(&Response::CurrentCapture(
@@ -1280,6 +1310,7 @@ impl Daemon {
             Request::Claim => self.claim(stream, pid),
             Request::Browser => Ok(self.browser_choice()),
             Request::SetBrowser { browser } => self.set_browser(browser),
+            Request::SetFullAuto { on } => self.set_full_auto(on),
             Request::OpenRequest => self.describe_request(),
             Request::Answer {
                 request_id,

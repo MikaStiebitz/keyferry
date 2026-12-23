@@ -61,16 +61,34 @@ async function answer(message, sender) {
     return message?.type === 'claim' && sender.tab ? claim(sender.tab.id) : UNAVAILABLE;
   }
   const origin = trustedOrigin(sender);
+  if (origin && message?.type === 'created') return { ok: await once(message.request_id) };
   const hostMessage = origin ? toHostMessage(message, origin) : null;
   if (!hostMessage) return UNAVAILABLE;
-  if (!(await isEveryday())) return native(hostMessage);
+  if (!(await isEveryday())) return withState(hostMessage, await native(hostMessage));
   // The user's own tabs are none of our business.
   if (!(await ours(sender.tab, origin))) {
     return hostMessage.type === 'current' ? { ok: true, request: null } : UNAVAILABLE;
   }
-  const reply = await native(hostMessage);
+  const reply = await withState(hostMessage, await native(hostMessage));
   if (reply.ok && hostMessage.type === 'capture') await finish(sender.tab.id, CLOSE_DELAY);
   if (reply.ok && hostMessage.type === 'cancel') await finish(sender.tab.id, 0);
+  return reply;
+}
+
+// Full auto presses the button for a new key only once per request.
+let asked = Promise.resolve();
+const once = (id) => (asked = asked.then(async () => {
+  const { created } = await chrome.storage.session.get('created');
+  if (!REQUEST_ID.test(id) || created === id) return false;
+  await chrome.storage.session.set({ created: id });
+  return true;
+}));
+
+async function withState(message, reply) {
+  if (message.type === 'current' && reply.request) {
+    const { created } = await chrome.storage.session.get('created');
+    reply.request.created = created === reply.request.request_id;
+  }
   return reply;
 }
 
@@ -88,12 +106,34 @@ async function hello() {
   return reply;
 }
 
+// After an update of Keyferry, Chrome keeps running the old extension until it is
+// loaded again. Tried once per version, and never while a request is open.
+async function renew(version) {
+  if (!version || version === chrome.runtime.getManifest().version || (await openRequest())) return;
+  const { renewed } = await chrome.storage.local.get('renewed');
+  if (renewed === version) return;
+  await chrome.storage.local.set({ renewed: version });
+  chrome.runtime.reload();
+}
+
+const HELLO_EVERY = 10 * 60 * 1000;
+async function look() {
+  const { looked = 0 } = await chrome.storage.session.get('looked');
+  if (Date.now() - looked < HELLO_EVERY) return;
+  await chrome.storage.session.set({ looked: Date.now() });
+  const { everyday } = await chrome.storage.local.get('everyday');
+  if (everyday) await renew((await hello()).version);
+}
+
 const openRequest = async () => (await chrome.storage.session.get('open')).open;
 
 async function claim(tab) {
   const state = await hello();
   if (!state.ok) return state;
-  if (!state.waiting) return { ok: true, idle: true };
+  if (!state.waiting) {
+    setTimeout(() => void renew(state.version), 1000);
+    return { ok: true, idle: true };
+  }
   const reply = await native({ type: 'claim' });
   if (!reply.ok) return reply;
   await chrome.storage.session.set({ open: { id: reply.request_id, first: tab, tabs: [tab], origins: [] } });
@@ -167,3 +207,5 @@ chrome.downloads.onChanged.addListener(async ({ id, state }) => {
 // Tells Keyferry that this Chrome can take requests.
 chrome.runtime.onStartup.addListener(hello);
 chrome.runtime.onInstalled.addListener(hello);
+// Runs whenever Chrome wakes this worker up.
+void look();

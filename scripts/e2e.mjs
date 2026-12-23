@@ -118,6 +118,79 @@ const DASHBOARD = `<!doctype html><title>Keys</title><h1>Create a key</h1>
       until(async () => (await fetch('/stored')).status === 200).then(() => fetch('/pasted?' + pasted));
     });</script>`;
 
+// Built like the token page of npm: radio buttons, menus and a list that the page
+// makes itself, some of which only appear after another choice.
+const TOKENS = `<!doctype html><title>New token</title><h1>New token</h1><p id="earlier"></p>
+  <form id="f" onsubmit="return false"><h2>General</h2>
+  <label for="tn">Token name *</label><input id="tn" required>
+  <button type="button" role="switch" aria-checked="false" aria-label="Bypass 2FA" id="sw">off</button>
+  <button type="button">Add IP Range</button>
+  <h2 id="ps">Packages and scopes</h2>
+  <fieldset><legend>Packages and scopes permission</legend><p id="pl">Permissions</p>
+    <div role="radiogroup" aria-labelledby="ps pl" id="perm"></div></fieldset>
+  <fieldset id="which" hidden><legend>Select packages</legend></fieldset>
+  <h2 id="os">Organizations</h2><p id="ol">Permissions</p><div id="orgs"></div>
+  <h2>Expiration</h2><label id="el">Expiration Date</label><div id="days"></div>
+  <button type="button" aria-haspopup="menu" aria-label="Account" aria-controls="am">Account</button>
+  <div role="menu" id="am"><button type="button" role="menuitem" id="bad">Delete account</button></div>
+  <button type="button" id="gen">Generate token</button><button type="button">Cancel</button></form><p id="out"></p>
+  <script>${PAGE_SCRIPT}
+    const at = (id) => document.getElementById(id);
+    const state = { packages: [], clicks: 0, bad: 0, early: 0 };
+    let ready = false;
+    addEventListener('load', () => setTimeout(() => { ready = true; }, 200));
+    const radio = (box, name, label, value, then) => {
+      const id = name + box.childElementCount;
+      box.insertAdjacentHTML('beforeend', '<div><input type="radio" id="' + id + '" name="' + name + '" value="' + value + '"><label for="' + id + '">' + label + '</label></div>');
+      at(id).onchange = () => { if (!ready) state.early += 1; state[name] = value; then?.(); };
+    };
+    const more = () => {
+      const box = at('which');
+      box.hidden = false;
+      if (box.querySelector('input')) return;
+      radio(box, 'which', 'All packages', 'all');
+      radio(box, 'which', 'Only select packages and scopes', 'some', () => {
+        box.insertAdjacentHTML('beforeend', '<details><summary>Select packages and scopes</summary><div role="menu" id="list"></div></details><p id="chosen"></p>');
+        for (const name of ['one', 'two', 'two-extra']) {
+          const item = document.createElement('button');
+          item.type = 'button'; item.textContent = name;
+          item.setAttribute('role', 'menuitemcheckbox'); item.setAttribute('aria-checked', 'false');
+          item.onclick = () => { item.remove(); state.packages.push(name); at('chosen').textContent = state.packages.length + ' selected ' + state.packages; };
+          at('list').append(item);
+        }
+      });
+    };
+    for (const [label, value] of [['No access', 'No access'], ['Read only', 'Read only'], ['Read and write (publish and stage)', 'Read and write'], ['Read and write (stage only)', 'Read and write (stage only)']])
+      radio(at('perm'), 'perm', label, value, () => value !== 'No access' && more());
+    // One keeps its options in the page, the other one only while it is open.
+    const menu = (id, label, options, lazy) => {
+      const box = at(id);
+      box.innerHTML = '<div role="combobox" tabindex="0" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="' + label + '" aria-controls="' + id + 'l"><span>' + options[0] + '</span></div>';
+      const combo = box.firstChild;
+      const list = document.createElement('ul');
+      list.id = id + 'l'; list.setAttribute('role', 'listbox');
+      for (const option of options) {
+        const item = document.createElement('li');
+        item.setAttribute('role', 'option'); item.textContent = option;
+        item.onclick = (event) => { event.stopPropagation(); combo.firstChild.textContent = option; state[id] = option; toggle(false); };
+        list.append(item);
+      }
+      const toggle = (open) => { combo.setAttribute('aria-expanded', open); if (lazy) open ? combo.append(list) : list.remove(); };
+      if (!lazy) combo.append(list);
+      combo.onclick = () => toggle(combo.getAttribute('aria-expanded') !== 'true');
+    };
+    menu('orgs', 'os ol', ['Choose', 'No access', 'Read only']);
+    menu('days', 'el', ['30 days', '7 days', '90 days'], true);
+    at('sw').onclick = () => { at('sw').setAttribute('aria-checked', 'true'); state.bypass = true; };
+    at('bad').onclick = () => { state.bad += 1; };
+    fetch('/key').then((r) => r.json()).then(({ earlier }) => { at('earlier').textContent = earlier; });
+    at('gen').onclick = async () => {
+      state.clicks += 1; state.name = at('tn').value;
+      const { show } = await (await fetch('/key')).json();
+      await fetch('/form', { method: 'POST', body: JSON.stringify(state) });
+      at('out').textContent = show;
+    };</script>`;
+
 async function fakeGithub(kind, tls) {
   const state = { tokens: [], reports: {}, urls: [], stored: false, go: false, key: {}, file: {} };
   const mint = () => { const token = newToken(); state.tokens.push(token); return token; };
@@ -128,6 +201,7 @@ async function fakeGithub(kind, tls) {
     const html = (body) => res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(body);
     const json = (value) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     if (pathname === '/keys') html(DASHBOARD);
+    else if (pathname === '/tokens/new') html(TOKENS);
     else if (pathname === '/form') { state.form = JSON.parse(Buffer.concat(chunks)); state.forms = (state.forms ?? 0) + 1; res.end(); }
     else if (pathname === '/key') json(state.key);
     else if (pathname === '/ready') { state.ready = true; res.end(); }
@@ -496,6 +570,38 @@ scenarios.everydayfile = async (stack) => {
   check(kind, 'Keyferry started no Chrome of its own', !fs.existsSync(path.join(stack.base, 'chrome-profile/DevToolsActivePort')));
   await until('file deleted', () => fs.readdirSync(downloads).length === 1);
   check(kind, 'only the downloaded key is gone', fs.existsSync(own));
+};
+
+scenarios.fullauto = async (stack) => {
+  const kind = 'fullauto';
+  const bridge = (message) => JSON.parse(execFileSync(stack.binary, ['raw-request'], { env: stack.env, input: JSON.stringify(message) }));
+  check(kind, 'off at first', bridge({ type: 'Browser' }).full_auto === false);
+  check(kind, 'can be turned on', bridge({ type: 'SetFullAuto', on: true }).full_auto === true);
+  const value = `sk_${'test'}_${alnum(40)}`;
+  stack.state.tokens.push(value);
+  stack.state.key = { show: `Your token: ${value}`, earlier: `Example: sk_${'test'}_${alnum(40)}` };
+  const ask = (name, fill) => stack.tool('request_secret', { name, url: `https://${SHOP}/tokens/new`, project: 'Shop', fill });
+
+  const first = await ask('unclear', { 'Token name': 'deploy', Permissions: 'No access', Account: 'Delete account' });
+  await new Promise((resolve) => setTimeout(resolve, 7000));
+  check(kind, 'creates nothing while a field is unclear', stack.state.forms === undefined);
+  bridge({ type: 'CancelRequest', request_id: first.request_id });
+
+  const second = await ask('npm-key', {
+    'Token name': 'deploy', 'Bypass 2FA': 'yes', 'Packages and scopes': 'Read and write', 'Select packages': 'two',
+    Organizations: 'No access', Expiration: '90 days',
+  });
+  check(kind, 'the agent learns that it runs by itself', second.next_step.includes('full auto'));
+  const listed = await until('key stored', async () => {
+    const reply = await waitFor(stack, second.request_id);
+    return reply.request?.status !== 'pending' && reply;
+  }, 20_000);
+  const form = stack.state.form;
+  check(kind, `whole form filled in ${JSON.stringify(form)}`, form.name === 'deploy' && form.bypass === true && form.perm === 'Read and write'
+    && form.which === 'some' && form.packages.join() === 'two' && form.orgs === 'No access' && form.days === '90 days' && form.early === 0);
+  check(kind, 'only the button for the key was pressed, once', form.clicks === 1 && form.bad === 0 && stack.state.forms === 1);
+  const { stdout } = await stack.tool('run_with_secrets', { argv: ['/bin/sh', '-c', 'printf %s "$KEY" | /usr/bin/shasum -a 256'], env: { KEY: 'npm-key' } });
+  check(kind, 'the new key is stored, not the one from before', listed.request.status === 'stored' && stdout.startsWith(sha256(value)));
 };
 
 async function runScenario(name, tls, source) {

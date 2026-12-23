@@ -395,6 +395,7 @@ fn denied_copy_replace_and_remove_change_nothing() {
         json!({"type": "Copy", "name": NAME}),
         json!({"type": "Replace", "name": NAME, "value": "another-value"}),
         json!({"type": "Remove", "name": NAME}),
+        json!({"type": "SetFullAuto", "on": true}),
     ] {
         assert_eq!(
             fixture.request(request),
@@ -402,6 +403,10 @@ fn denied_copy_replace_and_remove_change_nothing() {
         );
     }
     assert_eq!(fixture.request(json!({"type": "List"})), before);
+    assert_eq!(
+        fixture.request(json!({"type": "Browser"}))["full_auto"],
+        false
+    );
 }
 
 #[test]
@@ -916,6 +921,37 @@ fn a_key_copied_in_any_browser_is_offered_and_stored() {
     let listed = fixture.request(json!({"type": "List"}));
     assert_eq!(listed["secrets"][0]["project"], "Shop");
     assert!(!listed.to_string().contains(key));
+}
+
+#[test]
+fn full_auto_saves_a_copied_key_only_if_its_shape_is_known() {
+    let fixture = Fixture::start("allow");
+    let home = fixture.path();
+    let on = fixture.request(json!({"type": "SetFullAuto", "on": true}));
+    assert_eq!(on["full_auto"], true);
+    assert!(fixture.approvals()[0].contains("full auto"));
+    // Is on already, so it needs no second approval. The vault remembers it.
+    fixture.request(json!({"type": "SetFullAuto", "on": true}));
+    assert_eq!(fixture.approvals().len(), 1);
+
+    let store = |name: &str, key: &str| {
+        let open = fixture.request(
+            json!({"type": "RequestSecret", "name": name, "url": "https://www.example.com/tokens"}),
+        );
+        copy(home, key, false);
+        let wait =
+            json!({"type": "WaitRequest", "request_id": open["request_id"], "timeout_secs": 5});
+        assert_eq!(fixture.request(wait)["status"], "stored");
+        fixture.approvals().len()
+    };
+    let known = format!("npm_{}", "aB3dE5gH7jK9".repeat(3));
+    assert_eq!(store("known", &known), 1);
+    assert_eq!(store("unknown", "aB3dE5gH7jK9mN2pQ4rS6tU8"), 2);
+
+    // Turning it off needs none either.
+    let off = fixture.request(json!({"type": "SetFullAuto", "on": false}));
+    assert_eq!(off["full_auto"], false);
+    assert_eq!(fixture.approvals().len(), 2);
 }
 
 #[test]

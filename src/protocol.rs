@@ -83,6 +83,10 @@ pub enum Request {
     SetBrowser {
         browser: Browser,
     },
+    /// Create and save keys without asking the user.
+    SetFullAuto {
+        on: bool,
+    },
     /// What the user has to do right now, for the app.
     OpenRequest,
     /// The user hands over the key in the app.
@@ -192,6 +196,7 @@ pub enum CaptureInfo<'a> {
         fill: &'a BTreeMap<String, String>,
         /// Regular expression for keys that can be recognized on a page.
         pattern: &'a str,
+        auto: bool,
     },
 }
 
@@ -260,6 +265,7 @@ pub enum Response<'a> {
         everyday: bool,
         /// A request waits for the user's Chrome.
         waiting: bool,
+        version: &'static str,
     },
     Claimed {
         request_id: &'a str,
@@ -269,6 +275,7 @@ pub enum Response<'a> {
         browser: Browser,
         /// The extension in the user's Chrome has answered.
         connected: bool,
+        full_auto: bool,
         /// The folder of the extension, for adding it by hand.
         extension: &'a Path,
         /// Opening it in Chrome makes the extension say hello.

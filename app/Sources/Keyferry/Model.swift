@@ -75,6 +75,7 @@ struct Activity: Decodable, Identifiable, Hashable {
 enum Request: Encodable, Sendable {
     case status, list, listApprovals, browser, openRequest
     case setBrowser(BrowserChoice.Browser)
+    case setFullAuto(Bool)
     case answer(request: String, value: String, file: String)
     case cancelRequest(String)
     case history(limit: Int)
@@ -89,7 +90,7 @@ enum Request: Encodable, Sendable {
     case forgetApproval(key: String)
 
     private enum Key: String, CodingKey {
-        case type, limit, value, name, note, key, project, environment, browser, file
+        case type, limit, value, name, note, key, project, environment, browser, file, on
         case requestID = "request_id"
         case expiresOn = "expires_on"
     }
@@ -105,6 +106,9 @@ enum Request: Encodable, Sendable {
         case .setBrowser(let browser):
             try box.encode("SetBrowser", forKey: .type)
             try box.encode(browser, forKey: .browser)
+        case .setFullAuto(let on):
+            try box.encode("SetFullAuto", forKey: .type)
+            try box.encode(on, forKey: .on)
         case .answer(let request, let value, let file):
             try box.encode("Answer", forKey: .type)
             try box.encode(request, forKey: .requestID)
@@ -331,6 +335,8 @@ final class VaultModel {
 
     func browser() async throws -> BrowserChoice { try await ask(.browser) }
     func use(_ browser: BrowserChoice.Browser) async throws -> BrowserChoice { try await ask(.setBrowser(browser)) }
+
+    func fullAuto(_ on: Bool) async throws -> BrowserChoice { try await ask(.setFullAuto(on)) }
 
     func answer(_ request: OpenRequest, value: String, file: String) async {
         _ = await perform(.answer(request: request.requestId, value: value, file: file))

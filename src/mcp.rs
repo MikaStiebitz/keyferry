@@ -51,7 +51,7 @@ struct SecretParams {
     name: String,
     /// The https:// page of the service where the key is created, as deep a link as you know.
     url: String,
-    /// Fields of the form to fill in for the user: the visible label of the field mapped to its value, for example {"Token name": "shop-deploy", "Access": "Developer"}. Checkboxes take "yes". Ask for as little access as possible.
+    /// Fields of the form to fill in for the user: the visible label of the field mapped to its value, for example {"Token name": "shop-deploy", "Packages and scopes": "Read and write", "Expiration": "90 days"}. This also works for menus and radio buttons: give the text of the option. Checkboxes take "yes", a list of checkboxes takes the entries with commas between them. If two fields have the same label, use the heading above them, such as "Organizations". Name every field that must be set, also those that only appear after another choice. Ask for as little access as possible.
     fill: Option<BTreeMap<String, String>>,
     /// Last day Keyferry hands out the key, as YYYY-MM-DD. Leave it out if it should not expire.
     expires_on: Option<String>,
