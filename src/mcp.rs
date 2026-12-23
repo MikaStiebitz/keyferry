@@ -1,8 +1,14 @@
 //! MCP server over stdio. Agents see names, metadata and redacted output.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    fs::{self, OpenOptions},
+    io::Read,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
+};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::wrapper::Parameters,
@@ -13,8 +19,9 @@ use rmcp::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
-use crate::client;
+use crate::{client, web::VALUE_MAX};
 
 const WAIT_SECS: u64 = 45;
 
@@ -65,6 +72,25 @@ struct ListParams {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct StoreParams {
+    /// Name for the new secret: lowercase letters, digits and hyphens, at most 40 characters, for example "shop-signing-key".
+    name: String,
+    /// Absolute path of the file. Its whole content becomes the value.
+    path: String,
+    /// Keep the file. By default it is deleted as soon as the vault has the value.
+    keep_file: Option<bool>,
+    /// Last day Keyferry hands out the secret, as YYYY-MM-DD. Leave it out if it should not expire.
+    expires_on: Option<String>,
+    /// What the secret is for, at most 200 characters.
+    description: Option<String>,
+    /// Project the secret belongs to, for example the name of the repository. Reuse a project name from list_secrets if one fits.
+    project: Option<String>,
+    /// development, test, staging or production, if the secret belongs to one of them.
+    environment: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ExpiryParams {
     /// Name of the secret.
     name: String,
@@ -109,6 +135,48 @@ fn message(kind: &str, fields: Value) -> Value {
         fields.insert("type".into(), kind.into());
     }
     message
+}
+
+/// The agent's own process reads the file, with the rights of its session. The
+/// daemon must not open files because somebody names them.
+fn store_file(p: &StoreParams) -> Result<Value> {
+    let path = Path::new(&p.path);
+    ensure!(path.is_absolute(), "The path must be absolute");
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .context("The file cannot be opened")?;
+    let found = file.metadata()?;
+    ensure!(
+        found.is_file() && found.uid() == unsafe { libc::geteuid() },
+        "Only a regular file of the user can be stored"
+    );
+    ensure!(
+        found.len() <= VALUE_MAX as u64,
+        "The file is larger than 64 KiB"
+    );
+    let mut value = Zeroizing::new(String::with_capacity(VALUE_MAX + 1));
+    file.by_ref()
+        .take(VALUE_MAX as u64 + 1)
+        .read_to_string(&mut value)
+        .map_err(|_| anyhow!("The file is not a text file"))?;
+    client::add(&client::Add {
+        name: &p.name,
+        value: &value,
+        project: p.project.as_deref(),
+        environment: p.environment.as_deref(),
+        expires_on: p.expires_on.as_deref(),
+        note: p.description.as_deref().unwrap_or_default(),
+    })?;
+    // Only the very file that is in the vault now, and only if nobody changed it.
+    let deleted = !p.keep_file.unwrap_or(false)
+        && path.symlink_metadata().is_ok_and(|now| {
+            (now.dev(), now.ino(), now.len(), now.mtime_nsec())
+                == (found.dev(), found.ino(), found.len(), found.mtime_nsec())
+        })
+        && fs::remove_file(path).is_ok();
+    Ok(json!({"stored": p.name, "file_deleted": deleted}))
 }
 
 #[tool_router]
@@ -165,6 +233,19 @@ impl Keyferry {
             ))
         })
         .await
+    }
+
+    #[tool(
+        description = "Put a secret that already is in a file into the vault, for example a signing key, keystore password or certificate key you just created with a command. Stores the whole content under `name` and then deletes the file. The value is not returned. Do not read the file yourself and do not ask the user to copy it.",
+        annotations(
+            title = "Store a secret from a file",
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn store_secret_file(&self, Parameters(p): Parameters<StoreParams>) -> CallToolResult {
+        respond(move || store_file(&p)).await
     }
 
     #[tool(
@@ -239,11 +320,12 @@ impl Keyferry {
 
 #[tool_handler(
     name = "keyferry",
-    instructions = "Keyferry holds the user's API keys and tokens. Use it whenever a command needs a credential, instead of asking the user to paste one or reading .env files. You work with names only; values are never shown to you. Start with list_secrets. If a key is missing, request it with request_github_token or request_secret instead of sending the user off to create it by hand."
+    instructions = "Keyferry holds the user's API keys and tokens. Use it whenever a command needs a credential, instead of asking the user to paste one or reading .env files. You work with names only; values are never shown to you. Start with list_secrets. If a key is missing, request it with request_github_token or request_secret instead of sending the user off to create it by hand. If you created a key yourself, store it with store_secret_file."
 )]
 impl ServerHandler for Keyferry {}
 
 pub fn serve() -> Result<()> {
+    client::stay_connected()?;
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?

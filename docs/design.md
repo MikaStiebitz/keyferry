@@ -45,6 +45,10 @@ In addition:
 4. Error messages, logs and `Debug` output never contain values.
 5. When in doubt, refuse.
 
+An update replaces the program while agent sessions are open. macOS then no longer counts their old MCP servers as genuine, and rule 2 refuses them. So an MCP server that finds another program at its own path starts that one (`keyferry relay`) for each request. The relay passes on only the kinds of requests that agents have anyway.
+
+`store_secret_file` takes a secret that an agent has created itself. The MCP server reads the file, with the rights of the session, never the daemon: a regular file of the user, no link, at most 64 KiB of text. It deletes the file only after the vault has confirmed the value, and only if the file is still the same.
+
 ## Requesting a token
 
 If the human closes the window, the request counts as cancelled.

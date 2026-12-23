@@ -607,3 +607,213 @@ fn kills_grandchildren_on_timeout_and_on_leader_exit() {
         poll(Duration::from_secs(2), || process_gone(grandchild));
     }
 }
+
+/// An agent session: the MCP server with its two pipes.
+struct Session {
+    child: Child,
+    input: std::process::ChildStdin,
+    output: std::io::Lines<std::io::BufReader<std::process::ChildStdout>>,
+    id: u64,
+}
+
+impl Session {
+    fn start(program: &Path, home: &Path) -> Self {
+        let mut child = Command::new(program)
+            .arg("mcp")
+            .env("KEYFERRY_HOME", home)
+            .current_dir(home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = std::io::BufRead::lines(std::io::BufReader::new(child.stdout.take().unwrap()));
+        let mut session = Self {
+            child,
+            input,
+            output,
+            id: 0,
+        };
+        session.call("initialize", json!({"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}));
+        writeln!(
+            session.input,
+            "{}",
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        )
+        .unwrap();
+        session
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        self.id += 1;
+        writeln!(
+            self.input,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": self.id, "method": method, "params": params})
+        )
+        .unwrap();
+        let line = self.output.next().unwrap().unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()["result"].take()
+    }
+
+    fn tool(&mut self, name: &str, arguments: Value) -> Value {
+        self.call("tools/call", json!({"name": name, "arguments": arguments}))
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn a_session_survives_an_update_and_a_restart() {
+    let mut fixture = Fixture::start("allow");
+    fixture.seed();
+    let program = fixture.path().join("keyferry");
+    fs::copy(BINARY, &program).unwrap();
+    let mut session = Session::start(&program, fixture.path());
+    let list = |session: &mut Session| {
+        session.tool("list_secrets", json!({}))["structuredContent"]["secrets"][0]["name"].take()
+    };
+    assert_eq!(list(&mut session), NAME);
+
+    // The new program notes that it was asked, then does its work.
+    let asked = fixture.path().join("asked");
+    fs::remove_file(&program).unwrap();
+    fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\necho \"$1\" >> '{}'\nexec '{BINARY}' \"$@\"\n",
+            asked.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(list(&mut session), NAME);
+    assert_eq!(fs::read_to_string(&asked).unwrap(), "relay\n");
+    let run = session.tool(
+        "run_with_secrets",
+        json!({"argv": ["/usr/bin/printenv", "T"], "env": {"T": NAME}}),
+    );
+    assert_eq!(
+        run["structuredContent"]["stdout"],
+        "[keyferry:test-token]\n"
+    );
+
+    // While the daemon restarts, a request waits instead of failing.
+    unsafe { libc::kill(fixture.daemon.id() as i32, libc::SIGTERM) };
+    fixture.daemon.wait().unwrap();
+    let home = fixture.path().to_owned();
+    let restart = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(800));
+        Command::new(BINARY)
+            .arg("daemon")
+            .env("KEYFERRY_HOME", home)
+            .env("KEYFERRY_TEST_APPROVAL", "allow")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    });
+    let name = list(&mut session);
+    fixture.daemon = restart.join().unwrap();
+    assert_eq!(name, NAME);
+}
+
+#[test]
+fn a_relay_ends_with_its_session_and_takes_only_requests_of_agents() {
+    let fixture = Fixture::start("slow");
+    fixture.seed();
+    let marker = fixture.path().join("abandoned");
+    let request = json!({"type": "Run", "argv": ["/usr/bin/touch", marker], "cwd": fixture.path(), "env": {"T": NAME}, "timeout_secs": 5});
+    assert_eq!(fixture.run(&["/usr/bin/true"], 5)["exit_code"], 0);
+    thread::scope(|scope| {
+        let first = scope.spawn(|| fixture.run(&["/bin/echo", "first"], 5));
+        poll(Duration::from_secs(5), || fixture.approvals().len() == 2);
+        // Waits behind the open prompt when its session ends.
+        let mut relay = Command::new(BINARY)
+            .arg("relay")
+            .env("KEYFERRY_HOME", fixture.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut input = relay.stdin.take().unwrap();
+        writeln!(input, "{request}").unwrap();
+        thread::sleep(Duration::from_millis(300));
+        drop(input);
+        assert_eq!(relay.wait().unwrap().code(), Some(1));
+        assert!(!first.is_finished());
+        assert_eq!(first.join().unwrap()["exit_code"], 0);
+    });
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(fixture.approvals().len(), 2);
+    assert!(!marker.exists());
+
+    let mut refused = Command::new(BINARY)
+        .arg("relay")
+        .env("KEYFERRY_HOME", fixture.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    writeln!(
+        refused.stdin.take().unwrap(),
+        "{}",
+        json!({"type": "Copy", "name": NAME})
+    )
+    .unwrap();
+    assert!(!refused.wait().unwrap().success());
+}
+
+#[test]
+fn a_file_goes_into_the_vault_and_is_deleted() {
+    let fixture = Fixture::start("allow");
+    let mut session = Session::start(Path::new(BINARY), fixture.path());
+    let file = fixture.path().join("signing.txt");
+    let value = format!(
+        "-----BEGIN {} KEY-----\nabc\ndef\n-----END {0} KEY-----\n",
+        "PRIVATE"
+    );
+    fs::write(&file, &value).unwrap();
+
+    let link = fixture.path().join("link");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    for (name, path) in [("signing", &link), ("Not Valid", &file)] {
+        let reply = session.tool("store_secret_file", json!({"name": name, "path": path}));
+        assert_eq!(reply["isError"], true);
+        assert!(file.exists());
+    }
+
+    let kept = session.tool(
+        "store_secret_file",
+        json!({"name": "kept", "path": file, "keep_file": true}),
+    );
+    assert_eq!(kept["structuredContent"]["file_deleted"], false);
+    assert!(file.exists());
+    let stored = session.tool(
+        "store_secret_file",
+        json!({"name": "signing", "path": file, "project": "Shop", "environment": "production", "description": "Signs updates"}),
+    );
+    assert_eq!(
+        stored["structuredContent"],
+        json!({"stored": "signing", "file_deleted": true})
+    );
+    assert!(!stored.to_string().contains("abc"));
+    assert!(!file.exists());
+
+    let digest = session.tool(
+        "run_with_secrets",
+        json!({"argv": ["/bin/sh", "-c", "/usr/bin/shasum -a 256 < \"$KEY\""], "env": {"KEY": "signing"}, "as_files": ["KEY"]}),
+    );
+    assert!(
+        digest["structuredContent"]["stdout"]
+            .as_str()
+            .unwrap()
+            .starts_with(&hex::encode(Sha256::digest(&value)))
+    );
+}

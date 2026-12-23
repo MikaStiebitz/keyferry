@@ -13,7 +13,8 @@ Keyferry keeps the user's secrets in a local vault. You work with names such as 
 2. **Nothing fits, and it is GitHub:** call `request_github_token` with the narrowest permissions and a short lifetime, and set `project`. If the work has a known end date, pass it as `expires_on` (`YYYY-MM-DD`), otherwise use `expires_in_days`. Tell the user that a Chrome window opened and that they need to choose the repositories and click "Generate token". Then call `list_secrets` with `wait_for_request`; repeat while the status is `pending`.
 3. **Nothing fits, and it is another service:** call `request_secret` with the page where the key is created (as deep a link as you know, look it up if unsure), the form fields in `fill` (visible label to value, with as little access as possible) and `project`. Tell the user in one or two sentences what opened, what to check and which button creates the key. Then wait with `list_secrets` and `wait_for_request` as above. The user can save a key that is shown, a key they copied, or a key file they downloaded. Only when the service has no such page, ask the user to add the value in the Keyferry app (⌘N).
    If the user minds signing in again in Keyferry's Chrome, tell them about "Use my everyday Chrome" in the app under Settings, Browser. It is their choice, so do not turn it on or add the extension for them.
-4. **Use it.** Call `run_with_secrets` and map the environment variable the program reads to the secret's name.
+4. **You create the secret yourself** (signing key, keystore password, webhook secret): let the command write it straight to a file that only the user can read (`umask 077`), without printing it, and call `store_secret_file` with the path. That stores it and deletes the file. Do not ask the user to copy anything. The vault is only on this Mac: if the key can never be replaced, mention once that a backup makes sense, and go on.
+5. **Use it.** Call `run_with_secrets` and map the environment variable the program reads to the secret's name.
 
 ```json
 { "argv": ["gh", "repo", "list", "--limit", "20"], "env": { "GH_TOKEN": "github-docs-1" }, "cwd": "/path/to/project" }
@@ -23,7 +24,7 @@ Keyferry keeps the user's secrets in a local vault. You work with names such as 
 
 - There is no shell. For pipes or variables use `["/bin/sh", "-c", "..."]` and refer to the secret as `"$NAME"`.
 - The user confirms every new combination of command, folder and secret with Touch ID. Later runs of exactly the same command pass without a prompt, so keep command lines stable: put changing input data in files, not in arguments. If you edit a script that an approved command runs, tell the user what changed before you run it again: the approval covers the command line, not the script's content.
-- When a program reads a key only from a file (`.p8`, service account, SSH key), list the variable in `as_files` too. It then holds the path of a file that exists only in memory and only while the command runs. Never write a value to a file yourself.
+- When a program reads a key only from a file (`.p8`, service account, SSH key), list the variable in `as_files` too. It then holds the path of a file that exists only in memory and only while the command runs. Never write a stored value to a file yourself.
 - Say in one sentence what a command does before you start it. The user sees the full command in the prompt.
 - To set a secret at another place, pipe it into the tool that stores it: `["/bin/sh", "-c", "printf %s \"$STRIPE_API_KEY\" | gh secret set STRIPE_API_KEY --repo owner/name"]`. `vercel env add NAME production` and `wrangler secret put NAME` read the value the same way. Do this only when the user asked for it, and never pass the value as an argument.
 - To limit how long a stored secret can be used, call `set_expiry` with an exact date. The user confirms it with Touch ID. The date at the provider stays as it is.
@@ -53,4 +54,4 @@ A missing certificate, signing key or service account is the same case: request 
 - If the user pastes a key into the chat, do not repeat or use it. Suggest replacing it, because it is now in the transcript.
 - If an approval is denied, stop and ask. Do not try a variant of the command.
 - `[keyferry:NAME]` in output marks a redacted value. That is expected, not an error.
-- If the daemon is not reachable, ask the user to run `keyferry doctor`.
+- If the daemon is not reachable, run `keyferry doctor` yourself and fix what it names. Ask the user only for what needs them, such as the Mac password that macOS asks for after an update.

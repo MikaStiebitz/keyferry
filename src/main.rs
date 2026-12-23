@@ -1,3 +1,12 @@
+/// Like `println!`, but a reader that has gone away, as in `keyferry setup | head`,
+/// must not stop the work in the middle.
+macro_rules! say {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($text)*);
+    }};
+}
+
 mod app_bridge;
 mod approval;
 mod audit;
@@ -57,11 +66,11 @@ fn list(request: &str, key: &str, empty: &str) -> Result<()> {
         .as_array()
         .ok_or_else(|| anyhow!("Invalid reply from the daemon"))?;
     if entries.is_empty() {
-        println!("{empty}");
+        say!("{empty}");
     } else {
         for entry in entries {
             if let Some(name) = entry["name"].as_str() {
-                println!(
+                say!(
                     "{name}\tProject: {}\tExpires: {}",
                     entry["project"].as_str().unwrap_or("none"),
                     entry["expires_at"].as_str().unwrap_or("never")
@@ -75,7 +84,7 @@ fn list(request: &str, key: &str, empty: &str) -> Result<()> {
                     .filter_map(Value::as_str)
                     .collect::<Vec<_>>()
                     .join(" ");
-                println!(
+                say!(
                     "{display}\tFolder: {}",
                     approval::quote(entry["cwd"].as_str().unwrap_or("unknown"))
                 );
@@ -95,25 +104,15 @@ fn add(name: &str, project: Option<&str>) -> Result<()> {
         .lock()
         .take(128 * 1024)
         .read_to_string(&mut value)?;
-    #[derive(serde::Serialize)]
-    struct Add<'a> {
-        r#type: &'static str,
-        name: &'a str,
-        value: &'a str,
-        project: Option<&'a str>,
-    }
-    let mut payload = Zeroizing::new(Vec::with_capacity(value.len() * 2 + 128));
-    serde_json::to_writer(
-        &mut *payload,
-        &Add {
-            r#type: "Add",
-            name,
-            value: &value,
-            project,
-        },
-    )?;
-    client::parse(&client::exchange(&payload)?)?;
-    println!("Secret saved.");
+    client::add(&client::Add {
+        name,
+        value: &value,
+        project,
+        environment: None,
+        expires_on: None,
+        note: "",
+    })?;
+    say!("Secret saved.");
     Ok(())
 }
 
@@ -143,6 +142,7 @@ fn execute() -> Result<()> {
         }
         ["daemon"] => return daemon::serve(paths::Paths::discover()?),
         ["mcp"] => return mcp::serve(),
+        ["relay"] => return client::relay(),
         ["app-bridge"] => return app_bridge::serve(),
         ["setup", options @ ..] => return setup::setup(options),
         ["uninstall", options @ ..] => return setup::uninstall(options),
@@ -153,7 +153,7 @@ fn execute() -> Result<()> {
         ["add", name, "--project", project] => return add(name, Some(project)),
         ["copy", name] => {
             let reply = client::request(json!({"type": "Copy", "name": name}))?;
-            println!(
+            say!(
                 "Copied. The clipboard will be cleared in {} seconds.",
                 reply["clears_in_secs"]
             );
@@ -161,21 +161,21 @@ fn execute() -> Result<()> {
         ["list"] => return list("List", "secrets", "No secrets stored."),
         ["remove", name] => {
             client::request(json!({"type": "Remove", "name": name}))?;
-            println!("Secret removed.");
+            say!("Secret removed.");
         }
         ["approvals", "list"] => {
             return list("ListApprovals", "approvals", "No approvals stored.");
         }
         ["approvals", "clear"] => {
             client::request(json!({"type": "ClearApprovals"}))?;
-            println!("Approvals revoked.");
+            say!("Approvals revoked.");
         }
         [] | ["--help"] => {
-            println!("{HELP}");
+            say!("{HELP}");
             #[cfg(feature = "testing")]
-            println!("  keyferry raw-request      Send a JSON request from stdin");
+            say!("  keyferry raw-request      Send a JSON request from stdin");
         }
-        ["--version"] => println!("keyferry {}", env!("CARGO_PKG_VERSION")),
+        ["--version"] => say!("keyferry {}", env!("CARGO_PKG_VERSION")),
         #[cfg(feature = "testing")]
         ["raw-request"] => return raw_request(),
         _ => return Err(anyhow!("Unknown command. See keyferry --help.")),

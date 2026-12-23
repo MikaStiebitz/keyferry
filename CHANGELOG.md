@@ -2,6 +2,13 @@
 
 The app shows the lines of every newer version before you update.
 
+## 0.1.7
+
+- Your agent stores keys it creates itself, for example a signing key, **straight in the vault** and deletes the file. You no longer copy anything by hand.
+- Open agent sessions stay connected when Keyferry is updated or restarts. Until now they were refused until you reconnected them. Sessions that were open before this update need one last “Reconnect”.
+- If the background service is not running, your agent starts it by itself.
+- Installing no longer stops halfway when its output is cut off.
+
 ## 0.1.6
 
 - Keyferry can use your **everyday Chrome**, where you are already signed in. Turn it on in the settings under “Browser” and add the extension once. Keyferry works only in the tab it opens, and copies no cookies.

@@ -254,6 +254,16 @@ fn launchctl(arguments: &[&OsStr]) -> bool {
     quiet(Command::new("/bin/launchctl").args(arguments))
 }
 
+/// Starts the registered daemon if it is not running, and does no harm otherwise.
+pub fn start_daemon() {
+    if !cfg!(feature = "testing") {
+        launchctl(&[
+            "kickstart".as_ref(),
+            format!("{}/{LABEL}", domain()).as_ref(),
+        ]);
+    }
+}
+
 fn loaded() -> bool {
     launchctl(&["print".as_ref(), format!("{}/{LABEL}", domain()).as_ref()])
 }
@@ -280,7 +290,7 @@ fn wait_for_daemon() -> Result<()> {
             "The daemon does not answer. If macOS asked for your password, install again and choose “Always Allow”. For help: keyferry doctor"
         );
         if !told && waited > Duration::from_secs(4) {
-            println!(
+            say!(
                 "  macOS may ask for your password now, so the new version can open your vault. Choose “Always Allow”."
             );
             told = true;
@@ -421,7 +431,7 @@ pub fn setup(arguments: &[&str]) -> Result<()> {
         );
         wait_for_daemon()?;
     }
-    println!("✓ Keyferry is installed.");
+    say!("✓ Keyferry is installed.");
 
     let skill = fs::read(options.from.join("skills/keyferry/SKILL.md"))?;
     let rule = fs::read_to_string(options.from.join("skills/rule.md"))?;
@@ -437,13 +447,13 @@ pub fn setup(arguments: &[&str]) -> Result<()> {
                 set_section(&home.codex_rules, Some(&rule))?;
             }
             register(client, &binary)?;
-            println!(
+            say!(
                 "✓ {name} knows Keyferry (MCP server, skill and a rule for all projects). New sessions will use it."
             );
         }
     }
     if app.is_some() {
-        println!(
+        say!(
             "  Open the vault: open {}",
             quote(&home.app().to_string_lossy())
         );
@@ -628,11 +638,11 @@ pub fn uninstall(arguments: &[&str]) -> Result<()> {
             remove(path)?;
         }
         remove(&paths.base.join("daemon.log"))?;
-        println!("✓ Keyferry and all secrets are deleted.");
+        say!("✓ Keyferry and all secrets are deleted.");
     } else {
-        println!("✓ Keyferry is removed. Your encrypted vault stays in:");
-        println!("  {}", paths.base.display());
-        println!("  To delete the vault as well, use keyferry uninstall --delete-data instead.");
+        say!("✓ Keyferry is removed. Your encrypted vault stays in:");
+        say!("  {}", paths.base.display());
+        say!("  To delete the vault as well, use keyferry uninstall --delete-data instead.");
     }
     Ok(())
 }
@@ -682,9 +692,9 @@ pub fn doctor() -> Result<bool> {
     ];
     for (name, passed, hint) in &checks {
         if *passed {
-            println!("✓ {name}");
+            say!("✓ {name}");
         } else {
-            println!("✗ {name}\n  → {hint}");
+            say!("✗ {name}\n  → {hint}");
         }
     }
     Ok(checks.iter().all(|(_, passed, _)| *passed))

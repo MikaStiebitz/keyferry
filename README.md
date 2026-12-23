@@ -40,6 +40,8 @@ If a key shows up in the output, the agent reads `[keyferry:stripe-live-shop]` i
 | Storing it | Goes into the vault on its own | One click on “Save”. A downloaded key file goes in on its own |
 | Using it | Your agent, by name | Your agent, by name |
 
+If your agent creates a key itself, for example a signing key for your app, it stores the file straight in the vault and deletes it. You copy nothing.
+
 You sign in yourself, once per service, or not at all if you let Keyferry use [your everyday Chrome](#use-your-everyday-chrome). Keyferry never sees your password, and your agent never sees the page.
 
 ## Install
