@@ -62,7 +62,7 @@ Schließt der Mensch das Fenster, gilt die Anfrage als abgebrochen.
 2. Freigabe-Schlüssel: Hash über Secret-IDs, Variablennamen, aufgelösten Programmpfad, SHA-256 des Programms, `argv` und Arbeitsordner. Unbekannt: Touch ID mit vollständig angezeigtem Befehl. Bestätigt: dauerhaft gemerkt, bis das Secret entfernt oder die Freigabe entzogen wird. Eine offene Abfrage hält nur neue Befehle auf. Ist der Aufrufer weg, wird weder gefragt noch gestartet.
 3. Der Daemon startet den Prozess selbst, ohne Shell, mit minimaler Umgebung und eigener Prozessgruppe.
 4. Die Ausgabe wird vollständig geschwärzt, bevor sie gekürzt wird: alle gespeicherten Werte roh, als Base64 (alle drei Ausrichtungen, auch URL-sicher), Hex, URL-kodiert und JSON-maskiert (jeweils in den Schreibweisen gängiger Bibliotheken). PEM-Blöcke werden zeilenweise erkannt, Passwörter in Verbindungsadressen auch einzeln. Endet die Ausgabe mitten in einem Secret, wird der Anfang verdeckt.
-5. Unbekannte Secrets werden trotzdem erkannt (`detect.rs`): rund 30 Anbietermuster, private Schlüssel und zufällige Werte, die einem sprechenden Namen wie `API_KEY` zugewiesen sind.
+5. Unbekannte Secrets werden trotzdem erkannt (`detect.rs`): rund 45 Anbietermuster, private Schlüssel und zufällige Werte, die einem sprechenden Namen wie `API_KEY` zugewiesen sind.
 
 ## Eigene Secrets
 
@@ -70,9 +70,30 @@ Schließt der Mensch das Fenster, gilt die Anfrage als abgebrochen.
 - **Kopieren, Ersetzen, Entfernen** brauchen jedes Mal Touch ID. Beim Ersetzen bleiben die Freigaben gültig.
 - **Zwischenablage:** Der Daemon schreibt selbst hinein, als vertraulich markiert, ohne geräteübergreifende Zwischenablage, und leert sie nach 30 Sekunden, falls sie sich nicht geändert hat.
 
+## Projekte und Umgebungen
+
+Ein Secret gehört zu höchstens einem Projekt und hat höchstens eine Umgebung (Entwicklung, Test, Staging, Produktion). Name, Projekt, Umgebung und Notiz sieht auch der Agent. Sie zu ändern braucht keine Freigabe: Der Wert und die Freigaben bleiben unberührt. Die Umgebung hält keinen Befehl auf, sie steht aber in der Touch-ID-Abfrage.
+
+Die App schlägt die Umgebung nach Art und Name des Keys vor. Mehrere Keys eines Anbieters im selben Projekt stehen in der Seitenleiste unter einem Eintrag.
+
+## App-Sperre
+
+Freiwillig, in den Einstellungen. Sie verdeckt Namen und Verlauf vor jemandem, der am entsperrten Mac sitzt, und öffnet sich mit Touch ID oder dem Mac-Passwort. Sie greift nach einer einstellbaren Zeit ohne Fokus, beim Sperren des Bildschirms und im Ruhezustand. Ein Schutz der Werte ist sie nicht: Der Daemon fragt unabhängig davon nach Touch ID, und Programme unter demselben Benutzer können die Einstellung ändern.
+
+## Passwortmanager
+
+Beginnt ein Wert mit `op://`, ist er ein Verweis auf 1Password. Im Tresor liegt dann nur der Verweis, verschlüsselt wie ein Wert, und `List` nennt nur die Quelle.
+
+- Der Daemon ruft `op read` auf, beim Anlegen einmal zur Probe und danach für jeden freigegebenen Befehl und jedes Kopieren. Er prüft vorher, dass `op` von 1Password signiert ist.
+- Ob der Mensch dafür entsperren muss, entscheidet 1Password. Die Freigabe durch Keyferry kommt immer zuerst.
+- Der geholte Wert lebt nur für diesen Aufruf im Speicher. Die Schwärzung kennt ihn dort auch. Werte anderer verknüpfter Secrets kennt sie nicht, nur ihre übliche Form.
+- Apple bietet für die Passwörter-App keine Schnittstelle an. Dort hilft nur das einmalige Ausfüllen durch macOS.
+
 ## Tresor
 
 Eine Datei, XChaCha20-Poly1305, zufällige Nonce pro Schreibvorgang, atomar ersetzt, Modus 0600. Sie enthält Secrets, Metadaten und Freigaben. Der Hauptschlüssel liegt im macOS-Schlüsselbund. Fehlt der Schlüssel, obwohl eine Tresordatei existiert, legt der Daemon keinen neuen Tresor an, sondern meldet einen Fehler.
+
+Das Protokoll (`audit.log`) enthält Zeit, Ereignis, Secret-Namen, Programm und einen Hash der Argumente. Jede Zeile ist einzeln mit demselben Schlüssel verschlüsselt.
 
 ## Bekannte Grenzen
 

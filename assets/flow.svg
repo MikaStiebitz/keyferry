@@ -6,20 +6,20 @@
     .head { font-weight: 600; font-size: 17px; }
     .soft { fill: #59636e; font-size: 13.5px; }
     .box { fill: #f6f8fa; stroke: #d1d9e0; }
-    .core { fill: #ca1f7f; }
+    .core { fill: #5b3df0; }
     .core-text { fill: #fff; }
     .line { stroke: #59636e; stroke-width: 1.5; fill: none; }
     .tip { fill: #59636e; }
-    .secret { stroke: #ca1f7f; stroke-width: 3; fill: none; }
-    .secret-tip, .secret-text { fill: #ca1f7f; }
+    .secret { stroke: #5b3df0; stroke-width: 3; fill: none; }
+    .secret-tip, .secret-text { fill: #5b3df0; }
     @media (prefers-color-scheme: dark) {
       text { fill: #f0f6fc; }
       .soft { fill: #9198a1; }
       .box { fill: #151b23; stroke: #3d444d; }
       .line { stroke: #9198a1; }
       .tip { fill: #9198a1; }
-      .secret { stroke: #f66eae; }
-      .secret-tip, .secret-text { fill: #f66eae; }
+      .secret { stroke: #a99bff; }
+      .secret-tip, .secret-text { fill: #a99bff; }
       .core-text { fill: #fff; }
     }
   </style>

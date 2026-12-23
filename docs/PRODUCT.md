@@ -18,13 +18,14 @@ Ruhig, direkt, verlässlich. Sagt, was passiert, und zeigt es nachprüfbar.
 
 ## Anti-references
 
-Hacker-Ästhetik (Schwarz mit Grün, Matrix, Schlösser und Schilde), Banken-Navy, SaaS-Karten mit Icon und Überschrift, Glas-Effekte als Dekoration.
+Hacker-Ästhetik (Schwarz mit Grün, Matrix, Schlösser und Schilde), Banken-Navy, SaaS-Karten mit Icon und Überschrift. Glas, durch das man den Text dahinter lesen kann: Es bleibt milchig.
 
 ## Design Principles
 
 - Ein Werkzeug des Systems: native Bedienelemente, Tastatur zuerst, helles und dunkles Erscheinungsbild.
 - Jedes Secret beantwortet drei Fragen: Was ist es, wer darf es benutzen, wann wurde es benutzt?
-- Farbe bedeutet etwas. Magenta markiert nur Auswahl, Hauptaktion und den laufenden Kopier-Countdown.
+- Farbe bedeutet etwas. Karte und Licht im Glas tragen die Farbe des Anbieters, Violett gehört zu Keyferry selbst.
+- Ein Fenster aus Glas: Formen und Farben dahinter schimmern durch, jeder Text bleibt gut lesbar. Aussehen und Durchsicht bestimmt der Nutzer.
 - Nie einen Wert anzeigen. Kopieren reicht.
 
 ## Accessibility & Inclusion
