@@ -59,6 +59,24 @@ enum Installer {
     }
 }
 
+/// Appears when an installation takes longer than usual: then macOS is most likely asking.
+struct PasswordHint: View {
+    @State private var visible = false
+
+    var body: some View {
+        Group {
+            if visible {
+                Text("macOS may ask for your Mac password once, so the new version can open your vault. Choose “Always Allow”.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .task {
+            try? await Task.sleep(for: .seconds(4))
+            visible = !Task.isCancelled
+        }
+    }
+}
+
 struct InstallView: View {
     @State private var working = false
     @State private var problem: String?
@@ -81,7 +99,9 @@ struct InstallView: View {
             .disabled(working)
             .padding(.top, 26)
             Group {
-                if let problem {
+                if working {
+                    PasswordHint()
+                } else if let problem {
                     Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red).textSelection(.enabled)
                 } else if !Installer.chrome {
                     Text("Google Chrome is missing. You need it so your agent can request keys.")

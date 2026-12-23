@@ -268,6 +268,41 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) -> Result<()> {
     Ok(())
 }
 
+/// After a change of the signature, macOS asks for the password before the new
+/// daemon may read the master key. Typing it takes longer than starting a program.
+fn wait_for_daemon() -> Result<()> {
+    let started = Instant::now();
+    let mut told = false;
+    while !running() {
+        let waited = started.elapsed();
+        ensure!(
+            waited < Duration::from_secs(10)
+                || (waited < Duration::from_secs(300) && process_alive()),
+            "The daemon does not answer. If macOS asked for your password, install again and choose “Always Allow”. For help: keyferry doctor"
+        );
+        if !told && waited > Duration::from_secs(4) {
+            println!(
+                "  macOS may ask for your password now, so the new version can open your vault. Choose “Always Allow”."
+            );
+            told = true;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+/// Whether launchd has the daemon running, even if it does not answer yet.
+fn process_alive() -> bool {
+    Command::new("/bin/launchctl")
+        .args(["print", &format!("{}/{LABEL}", domain())])
+        .output()
+        .is_ok_and(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|line| line == "\tstate = running")
+        })
+}
+
 fn stop_daemon() -> Result<()> {
     if loaded() {
         launchctl(&["bootout".as_ref(), format!("{}/{LABEL}", domain()).as_ref()]);
@@ -395,10 +430,7 @@ pub fn setup(arguments: &[&str]) -> Result<()> {
             launchctl(&["bootstrap".as_ref(), domain().as_ref(), home.agent.as_ref()]),
             "Could not register the daemon with launchd"
         );
-        wait_until(
-            "The daemon does not answer. For help: keyferry doctor",
-            running,
-        )?;
+        wait_for_daemon()?;
     }
     println!("✓ Keyferry is installed.");
 

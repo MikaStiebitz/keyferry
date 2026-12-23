@@ -2,6 +2,7 @@
 # Publishes the version in Cargo.toml: signed, sent to Apple for a check, with its part of CHANGELOG.md.
 # The app shows exactly these lines to everyone who has an older version.
 #   KEYFERRY_TEAM=<Apple developer team> scripts/release.sh
+# KEYFERRY_PATIENCE is how many seconds it waits for Apple before it goes on, 900 without it.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."

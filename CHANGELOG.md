@@ -2,6 +2,10 @@
 
 The app shows the lines of every newer version before you update.
 
+## 0.1.5
+
+- Installing and updating wait while macOS asks for your password, instead of saying that the daemon does not answer. The app tells you why macOS asks.
+
 ## 0.1.4
 
 - Your agent can request a key from **any website**, not only from GitHub. Keyferry opens the page, fills in the form, and takes the key from the page, your clipboard or a downloaded key file.

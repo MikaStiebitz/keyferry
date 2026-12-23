@@ -208,7 +208,11 @@ private struct UpdateNews: View {
                 if updater.working { ProgressView().controlSize(.small) }
             }
             .controlSize(.large)
-            Text("Your keys and approvals stay as they are.").font(.callout).foregroundStyle(.secondary)
+            Group {
+                if updater.working { PasswordHint() }
+                Text("Your keys and approvals stay as they are.")
+            }
+            .font(.callout).foregroundStyle(.secondary)
         }
         .padding(20)
         .frame(width: 340)

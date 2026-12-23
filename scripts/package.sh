@@ -55,7 +55,7 @@ if [[ -n "$team" ]]; then
   xcodebuild -exportArchive -archivePath "$archive" -exportPath "$work/upload" -exportOptionsPlist "$options" \
     -allowProvisioningUpdates >"$work/upload.log" 2>&1 || { tail -n 20 "$work/upload.log" >&2; exit 1; }
   echo "Apple is checking it. This takes minutes, for the first app of a team also hours."
-  patience=$((SECONDS + 900))
+  patience=$((SECONDS + ${KEYFERRY_PATIENCE:-900}))
   until xcodebuild -exportNotarizedApp -archivePath "$archive" -exportPath "$work/checked" >"$work/check.log" 2>&1; do
     grep -q "is processing" "$work/check.log" || { tail -n 20 "$work/check.log" >&2; exit 1; }
     ((SECONDS < patience)) || break
