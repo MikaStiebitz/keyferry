@@ -86,9 +86,11 @@ mod tests {
         assert!(clipboard.copy("hidden-value", Duration::ZERO));
         with_board(|board| {
             board.clearContents();
-            board.setString_forType(ns_string!("vom Nutzer"), unsafe { NSPasteboardTypeString });
+            board.setString_forType(ns_string!("from the user"), unsafe {
+                NSPasteboardTypeString
+            });
         });
         clipboard.expire(false);
-        assert_eq!(content().as_deref(), Some("vom Nutzer"));
+        assert_eq!(content().as_deref(), Some("from the user"));
     }
 }

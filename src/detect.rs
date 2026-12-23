@@ -257,7 +257,10 @@ mod tests {
                 "supabase",
             ),
             ("postgres://u:secret-1@ep-a.eu.neon.tech/x", "neon"),
-            ("mongodb+srv://u:secret-1@c.mongodb.net/x", "mongodb"),
+            (
+                concat!("mongodb+srv://u:", "secret-1@c.mongodb.net/x"),
+                "mongodb",
+            ),
             ("rediss://u:secret-1@cache.example.com", "redis"),
             (
                 "postgres://u:secret-1@example.com/supabase.co",

@@ -270,7 +270,7 @@ fn options(arguments: &[&str]) -> Result<Options> {
             "--from" => {
                 options.from = rest
                     .next()
-                    .ok_or_else(|| anyhow!("--from braucht einen Ordner"))?
+                    .ok_or_else(|| anyhow!("--from needs a folder"))?
                     .into()
             }
             "--claude" => options.claude = true,

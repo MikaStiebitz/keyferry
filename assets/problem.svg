@@ -1,41 +1,59 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 372" role="img" aria-labelledby="t">
-  <title id="t">Today you create the GitHub token by hand, copy it and paste it into the .env file, where the agent reads it. With Keyferry the agent requests the token, Chrome opens with the form filled in, you click Generate token, and the agent only gets a name.</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 424" role="img" aria-labelledby="t">
+  <title id="t">Today your agent fills in the setup in the browser and stops at the token page: I can't handle secrets, please do this step yourself. With Keyferry you click Generate token, the token goes into the vault, and the agent carries on with only its name.</title>
   <style>
     text { font: 14px -apple-system, "Segoe UI", system-ui, sans-serif; fill: #e6e8ee; }
-    .code { font: 13px ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+    .code { font: 13px ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre; }
+    .url { font: 11.5px ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+    .small { font-size: 12.5px; }
     .soft { fill: #9aa3b2; }
     .head { font-size: 15px; font-weight: 600; }
+    .strong, .foot, .btn { font-weight: 600; }
+    .btn { fill: #fff; }
     .bad { fill: #ff9d94; }
     .good { fill: #c3b5ff; }
-    .foot { font-weight: 600; }
   </style>
-  <rect x=".5" y=".5" width="429" height="371" rx="16" fill="#151b23" stroke="#5c3036"/>
-  <text class="head" x="24" y="36">Today</text>
-  <path d="M1 56h428" stroke="#2a313c"/>
-  <text class="code soft" x="24" y="88">&gt; List my open pull requests</text>
-  <text class="code" x="24" y="118">● I need a GitHub token for that.</text>
-  <text x="38" y="150">You open the GitHub settings</text>
-  <text x="38" y="174">You fill in the form and pick the permissions</text>
-  <text x="38" y="198">You copy the token</text>
-  <text x="38" y="222">You paste it into .env, and the agent reads it</text>
-  <rect x="38" y="238" width="368" height="30" rx="6" fill="#4a2026"/>
-  <text class="code bad" x="50" y="258">GH_TOKEN=github_pat_11AB…</text>
-  <path d="M1 290h428" stroke="#2a313c"/>
-  <text class="foot bad" x="24" y="320">You do the work, and the key is in the chat.</text>
-  <text class="soft" x="24" y="344">Also in the log on your disk and at the AI provider.</text>
-
-  <rect x="450.5" y=".5" width="429" height="371" rx="16" fill="#151b23" stroke="#5b3df0"/>
-  <text class="head" x="474" y="36">With Keyferry</text>
-  <path d="M451 56h428" stroke="#2a313c"/>
-  <text class="code soft" x="474" y="88">&gt; List my open pull requests</text>
-  <text class="code" x="474" y="118">● Keyferry: request a GitHub token</text>
-  <text x="488" y="150">Chrome opens with the form filled in</text>
-  <text x="488" y="174">You pick the repositories and click “Generate”</text>
-  <text x="488" y="198">The token goes straight into the vault</text>
-  <text x="488" y="222">You approve the command with Touch ID</text>
-  <rect x="488" y="238" width="368" height="30" rx="6" fill="#2c2358"/>
-  <text class="code good" x="500" y="258">GH_TOKEN=github-docs-1</text>
-  <path d="M451 290h428" stroke="#2a313c"/>
-  <text class="foot good" x="474" y="320">Your agent does the work and only knows a name.</text>
-  <text class="soft" x="474" y="344">Only the command gets the key.</text>
+  <g transform="translate(0 0)">
+    <rect x=".5" y=".5" width="429" height="423" rx="16" fill="#151b23" stroke="#5c3036"/>
+    <text class="head" x="24" y="36">Today</text>
+    <rect x="24" y="54" width="382" height="216" rx="10" fill="#0d1117" stroke="#2a313c"/>
+    <path d="M24 84h382" stroke="#2a313c"/>
+    <circle cx="40" cy="69" r="4" fill="#4a5261"/><circle cx="54" cy="69" r="4" fill="#4a5261"/><circle cx="68" cy="69" r="4" fill="#4a5261"/>
+    <text class="url soft" x="86" y="73.5">github.com/settings/personal-access-tokens</text>
+    <text class="small soft" x="42" y="110">Token name</text>
+    <rect x="152" y="96" width="150" height="21" rx="5" fill="#1b222c" stroke="#343c49"/><text class="small" x="162" y="111">docs-agent</text>
+    <text class="small soft" x="42" y="139">Permissions</text>
+    <rect x="152" y="125" width="150" height="21" rx="5" fill="#1b222c" stroke="#343c49"/><text class="small" x="162" y="140">Pull requests: read</text>
+    <rect x="42" y="158" width="118" height="26" rx="6" fill="#238636"/><text class="small btn" x="54" y="175.5">Generate token</text>
+    
+    <rect x="42" y="200" width="346" height="54" rx="8" fill="#35171c" stroke="#8a3a42"/>
+    <text class="small strong" x="56" y="222">Your agent stops here</text>
+    <text class="small" x="56" y="241">“I can’t handle secrets. Please do this step yourself.”</text>
+    <text x="24" y="298">You create the key, copy it and paste it into the chat.</text>
+    <text x="24" y="322">The agent reads it, and so does everything that logs it.</text>
+    <path d="M1 344h428" stroke="#2a313c"/>
+    <text class="foot bad" x="24" y="374">The setup waits for you. At every key.</text>
+    <text class="soft" x="24" y="398">GitHub, Stripe, OpenAI, Cloudflare, …</text>
+  </g>
+  <g transform="translate(450 0)">
+    <rect x=".5" y=".5" width="429" height="423" rx="16" fill="#151b23" stroke="#5b3df0"/>
+    <text class="head" x="24" y="36">With Keyferry</text>
+    <rect x="24" y="54" width="382" height="216" rx="10" fill="#0d1117" stroke="#2a313c"/>
+    <path d="M24 84h382" stroke="#2a313c"/>
+    <circle cx="40" cy="69" r="4" fill="#4a5261"/><circle cx="54" cy="69" r="4" fill="#4a5261"/><circle cx="68" cy="69" r="4" fill="#4a5261"/>
+    <text class="url soft" x="86" y="73.5">github.com/settings/personal-access-tokens</text>
+    <text class="small soft" x="42" y="110">Token name</text>
+    <rect x="152" y="96" width="150" height="21" rx="5" fill="#1b222c" stroke="#343c49"/><text class="small" x="162" y="111">docs-agent</text>
+    <text class="small soft" x="42" y="139">Permissions</text>
+    <rect x="152" y="125" width="150" height="21" rx="5" fill="#1b222c" stroke="#343c49"/><text class="small" x="162" y="140">Pull requests: read</text>
+    <rect x="42" y="158" width="118" height="26" rx="6" fill="#238636"/><text class="small btn" x="54" y="175.5">Generate token</text>
+    <path d="M150 175l0 17 4.5-4 3 7 3.5-1.5-3-7 6-.5z" fill="#fff" stroke="#0d1117"/>
+    <rect x="42" y="200" width="346" height="54" rx="8" fill="#2c2358" stroke="#7a63f5"/>
+    <text class="small strong" x="56" y="222">Keyferry saved the token in your vault</text>
+    <text class="small" x="56" y="241">Your agent only gets the name github-docs-1</text>
+    <text class="code good" x="24" y="298">● Got github-docs-1, carrying on</text>
+    <text class="code soft" x="24" y="322">  GH_TOKEN=github-docs-1 gh pr list</text>
+    <path d="M1 344h428" stroke="#2a313c"/>
+    <text class="foot good" x="24" y="374">You click “Generate”, your agent carries on.</text>
+    <text class="soft" x="24" y="398">It uses the key by name and never sees it.</text>
+  </g>
 </svg>

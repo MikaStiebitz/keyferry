@@ -14,3 +14,11 @@ jobs:
       - run: gh release create "$GITHUB_REF_NAME" target/package/* --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # Runs the published install command on a fresh Mac.
+  install:
+    needs: package
+    runs-on: macos-26
+    steps:
+      - run: curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/install.sh" | bash
+      - run: '"$HOME/Library/Application Support/Keyferry/bin/keyferry" doctor'

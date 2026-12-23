@@ -4,13 +4,14 @@
 
 # Keyferry
 
-### Stop setting up API keys by hand.
+### Your agent stops when it needs an API key.
 
-**Your agent does it, without ever seeing them.**
+**Keyferry gets it going again, and it never sees the key.**
 
-Claude Code and Codex request, store and use keys through a vault on your Mac. You approve with Touch ID.
+Claude Code and Codex click through a whole setup in the browser, until a token page comes up.<br>
+Then it is your turn: create the key, copy it, paste it into the chat. Stop doing that by hand.
 
-<img src="assets/problem.svg" width="100%" alt="Today you create the GitHub token by hand, copy it and paste it into the .env file, where the agent reads it. With Keyferry the agent requests the token, Chrome opens with the form filled in, you click Generate token, and the agent only gets a name.">
+<img src="assets/problem.svg" width="100%" alt="Today your agent fills in the setup in the browser and stops at the token page: I can't handle secrets, please do this step yourself. With Keyferry you click Generate token, the token goes into the vault, and the agent carries on with only its name.">
 
 **[Install in one line](#install)** · [How it works](#how-it-works) · [Security](#security)
 

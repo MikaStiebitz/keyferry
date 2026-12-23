@@ -21,7 +21,7 @@ rm -rf "$out"
 mkdir -p "$out"
 COPYFILE_DISABLE=1 tar -czf "$out/$name" -C "$repo/target/stage" .
 sum="$(shasum -a 256 "$out/$name" | cut -d ' ' -f 1)"
-sed -e "s|@ADDRESS@|${address%/}|" -e "s|@NAME@|$name|" -e "s|@SUM@|$sum|" -e "s|@ARCH@|$(uname -m)|" \
+sed -e "s|@ADDRESS@|${address%/}|" -e "s|@NAME@|$name|" -e "s|@SUM@|$sum|" -e "s|@ARCH@|$(uname -m)|g" \
   "$repo/scripts/get.sh" > "$out/install.sh"
 echo "✓ Package: target/package"
 echo "  Install with: curl -fsSL ${address%/}/install.sh | bash"
