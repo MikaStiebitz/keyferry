@@ -132,7 +132,7 @@ struct WelcomeView: View {
                 }
                 .buttonStyle(.glassProminent).tint(.accentFill)
                 .keyboardShortcut(.defaultAction)
-                Button("Continue Without") { asked = true }.buttonStyle(.glass)
+                Button("Continue Without") { asked = true }.buttonStyle(.glass).tint(nil)
             }
             .controlSize(.extraLarge)
             .disabled(lock.asking)

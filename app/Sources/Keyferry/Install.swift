@@ -3,7 +3,6 @@ import SwiftUI
 /// The downloaded app brings the background service, the Chrome extension and the skill along.
 enum Installer {
     static let setup = Bundle.main.resourceURL?.appending(path: "Setup/keyferry")
-    static let home = URL.homeDirectory.appending(path: "Applications/Keyferry.app")
     static let update = FileManager.default.isExecutableFile(atPath: Bridge.binary.path)
     static let chrome = FileManager.default.fileExists(atPath: "/Applications/Google Chrome.app")
 
@@ -13,17 +12,35 @@ enum Installer {
         if let wanted = ProcessInfo.processInfo.environment["KEYFERRY_INSTALL"] { return wanted == "1" }
         #endif
         guard let setup, FileManager.default.isExecutableFile(atPath: setup.path) else { return false }
-        guard update, let installed = version(of: Bundle(url: home)) else { return true }
+        // The service counts, not the app: whoever drags a new app over the old one still runs the old service.
+        guard update, let installed = serviceVersion() else { return true }
         guard let own = version(of: .main) else { return false }
-        return own.compare(installed, options: .numeric) == .orderedDescending
+        return newer(own, than: installed)
     }()
 
-    private static func version(of bundle: Bundle?) -> String? {
+    static func version(of bundle: Bundle?) -> String? {
         bundle?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     }
 
+    static func newer(_ one: String, than other: String) -> Bool {
+        one.compare(other, options: .numeric) == .orderedDescending
+    }
+
+    private static func serviceVersion() -> String? {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = Bridge.binary
+        process.arguments = ["--version"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        return text.split(whereSeparator: \.isWhitespace).last.map(String.init)
+    }
+
     /// Returns what went wrong, or nothing.
-    static func run() async -> String? {
+    static func run(_ setup: URL? = setup) async -> String? {
         guard let setup else { return "The download is incomplete." }
         return await Task.detached {
             let process = Process()
@@ -67,9 +84,9 @@ struct InstallView: View {
                 if let problem {
                     Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red).textSelection(.enabled)
                 } else if !Installer.chrome {
-                    Text("Google Chrome is missing. You need it so your agent can request GitHub tokens.")
+                    Text("Google Chrome is missing. You need it so your agent can request keys.")
                 } else {
-                    Text("The app goes into the Applications folder of your home folder.")
+                    Text("Your agents also get a rule to use Keyferry for every key, in all projects.")
                 }
             }
             .font(.callout).foregroundStyle(.secondary)

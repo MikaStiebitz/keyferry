@@ -91,12 +91,21 @@ struct VaultView: View {
                 }
             }
         } detail: {
-            if model.pane == .new {
-                NewSecretView()
-            } else if let secret = model.selected {
-                SecretDetail(secret: secret).id(secret.id)
-            } else {
-                EmptyVault()
+            Group {
+                if model.pane == .new {
+                    NewSecretView()
+                } else if let secret = model.selected {
+                    SecretDetail(secret: secret).id(secret.id)
+                } else {
+                    EmptyVault()
+                }
+            }
+            .toolbar {
+                // A secret brings its own buttons and places this one next to them.
+                if model.pane == .new || model.selected == nil {
+                    ToolbarSpacer(.flexible)
+                    ToolbarItem { UpdateButton() }.sharedBackgroundVisibility(.hidden)
+                }
             }
         }
     }

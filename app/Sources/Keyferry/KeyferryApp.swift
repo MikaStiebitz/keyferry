@@ -4,6 +4,7 @@ import SwiftUI
 struct KeyferryApp: App {
     @State private var model = VaultModel()
     @State private var lock = AppLock()
+    @State private var updater = Updater()
     @AppStorage(AppLock.key) private var lockable = false
     @AppStorage(Look.key) private var look = Look.system
 
@@ -12,6 +13,8 @@ struct KeyferryApp: App {
             VaultView()
                 .environment(model)
                 .environment(lock)
+                .environment(updater)
+                .task { await updater.watch() }
                 .frame(minWidth: 680, minHeight: 480)
                 .tint(.accent)
                 .onAppear { look.apply() }
@@ -40,7 +43,7 @@ struct KeyferryApp: App {
             QuickCopy().environment(model).environment(lock).tint(.accent)
         }
         .menuBarExtraStyle(.window)
-        Settings { SettingsView().environment(lock).tint(.accent) }
+        Settings { SettingsView().environment(lock).environment(updater).tint(.accent) }
     }
 
     private func act(_ action: @escaping (Secret) async -> Void) {

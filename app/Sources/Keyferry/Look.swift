@@ -36,6 +36,8 @@ enum Glow: String, CaseIterable {
 
 struct SettingsView: View {
     @Environment(AppLock.self) private var lock
+    @Environment(Updater.self) private var updater
+    @AppStorage(Updater.key) private var updates = true
     @AppStorage(AppLock.key) private var lockable = false
     @AppStorage(AppLock.delayKey) private var delay = AppLock.delay
     @AppStorage(Look.key) private var look = Look.system
@@ -65,6 +67,18 @@ struct SettingsView: View {
             } footer: {
                 Text("Copying and new commands always ask for Touch ID, even without this lock.")
                     .font(.callout).foregroundStyle(.secondary)
+            }
+            Section("Updates") {
+                Toggle(isOn: $updates) {
+                    Text("Tell me about new versions")
+                    Text("Asks GitHub once a day. Installs only when you click.")
+                }
+                LabeledContent {
+                    Button("Check Now") { Task { await updater.check() } }.disabled(updater.checking)
+                } label: {
+                    Text(updater.release.map { "Keyferry \($0.version) is available. See the main window." }
+                        ?? updater.note ?? "Version \(Installer.version(of: .main) ?? "unknown")")
+                }
             }
         }
         .formStyle(.grouped)

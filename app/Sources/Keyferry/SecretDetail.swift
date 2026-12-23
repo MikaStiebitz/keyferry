@@ -55,6 +55,7 @@ struct SecretDetail: View {
         .toolbar(removing: .title)  // The name stands on the card, large and selectable.
         .toolbar {
             ToolbarSpacer(.flexible)
+            ToolbarItem { UpdateButton() }.sharedBackgroundVisibility(.hidden)
             ToolbarItemGroup {
                 Button("Replace Value", systemImage: "arrow.triangle.2.circlepath") { replacing = true }
                     .help("Replace Value")
