@@ -1,7 +1,8 @@
 use std::{
     ptr,
     sync::{LazyLock, Mutex, mpsc},
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 use block2::RcBlock;
@@ -35,6 +36,14 @@ unsafe extern "C" {
         other_button: CFStringRef,
         response: *mut CFOptionFlags,
     ) -> i32;
+}
+
+// Unlike NSWorkspace, these do not need a run loop on the main thread.
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn GetFrontProcess(serial: *mut [u32; 2]) -> i16;
+    fn GetProcessPID(serial: *const [u32; 2], pid: *mut libc::pid_t) -> i32;
+    fn CGEventSourceSecondsSinceLastEventType(state: i32, event: u32) -> f64;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,29 +85,108 @@ impl Approver for LocalApproval {
         } else {
             reason
         };
-        autoreleasepool(|_| unsafe {
-            let context = LAContext::new();
-            let reason = NSString::from_str(localized_reason);
-            let cancel = NSString::from_str("Deny");
-            context.setLocalizedCancelTitle(Some(&cancel));
-            let (send, receive) = mpsc::sync_channel(1);
-            let reply = RcBlock::new(move |success: Bool, _: *mut NSError| {
-                let _ = send.try_send(success.as_bool());
-            });
-            context.evaluatePolicy_localizedReason_reply(
-                LAPolicy::DeviceOwnerAuthentication,
-                &reason,
-                &reply,
-            );
-            let allowed = receive.recv_timeout(TIMEOUT).unwrap_or(false);
-            context.invalidate();
-            if allowed {
-                ApprovalResult::Granted
-            } else {
-                ApprovalResult::Denied
+        let deadline = Instant::now() + TIMEOUT;
+        let mut focus = Focus::default();
+        loop {
+            match prompt(localized_reason, deadline, &mut focus) {
+                Some(true) => return ApprovalResult::Granted,
+                Some(false) => return ApprovalResult::Denied,
+                // Closing the old window hands the focus back to the app behind
+                // it. A new window that opens before that would lose it again.
+                None => thread::sleep(Duration::from_millis(300)),
             }
-        })
+        }
     }
+}
+
+/// The Touch ID window only listens to the sensor while it has the focus. An app
+/// that comes forward at the same moment, for example because of a click, takes
+/// the focus away, and the window stays on screen without reacting to a finger.
+/// Then it has to be opened again.
+#[derive(Default)]
+struct Focus {
+    had: bool,
+    renewed: u8,
+}
+
+impl Focus {
+    /// After that the user means to do something else. A click on the window
+    /// makes it listen again.
+    const RENEWALS: u8 = 3;
+    /// Never in the middle of typing or clicking.
+    const QUIET: f64 = 0.6;
+    const APPEARS: Duration = Duration::from_millis(1500);
+
+    /// Whether the window should be opened again.
+    fn lost(&mut self, focused: bool, open_for: Duration, quiet_for: f64) -> bool {
+        self.had |= focused;
+        let lost = !focused
+            && (self.had || open_for > Self::APPEARS)
+            && self.renewed < Self::RENEWALS
+            && quiet_for > Self::QUIET;
+        if lost {
+            self.had = false;
+            self.renewed += 1;
+        }
+        lost
+    }
+}
+
+/// One Touch ID window. No answer means that it has to be opened again.
+fn prompt(reason: &str, deadline: Instant, focus: &mut Focus) -> Option<bool> {
+    autoreleasepool(|_| unsafe {
+        let context = LAContext::new();
+        let reason = NSString::from_str(reason);
+        let cancel = NSString::from_str("Deny");
+        context.setLocalizedCancelTitle(Some(&cancel));
+        let (send, receive) = mpsc::sync_channel(1);
+        let reply = RcBlock::new(move |success: Bool, _: *mut NSError| {
+            let _ = send.try_send(success.as_bool());
+        });
+        context.evaluatePolicy_localizedReason_reply(
+            LAPolicy::DeviceOwnerAuthentication,
+            &reason,
+            &reply,
+        );
+        let opened = Instant::now();
+        let answer = loop {
+            match receive.recv_timeout(Duration::from_millis(100)) {
+                Ok(allowed) => break Some(allowed),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break Some(false),
+                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
+                    break Some(false);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let quiet = CGEventSourceSecondsSinceLastEventType(1, u32::MAX);
+                    if front_program()
+                        .is_some_and(|name| focus.lost(name == PROMPT, opened.elapsed(), quiet))
+                    {
+                        break None;
+                    }
+                }
+            }
+        };
+        context.invalidate();
+        answer
+    })
+}
+
+/// The program of macOS that shows the Touch ID window.
+const PROMPT: &str = "coreautha";
+
+/// The name of the program that has the focus.
+fn front_program() -> Option<String> {
+    let mut serial = [0_u32; 2];
+    let mut pid = 0;
+    let mut name = [0_u8; 64];
+    let length = unsafe {
+        if GetFrontProcess(&mut serial) != 0 || GetProcessPID(&serial, &mut pid) != 0 {
+            return None;
+        }
+        libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32)
+    };
+    let name = name.get(..usize::try_from(length).ok()?)?;
+    Some(String::from_utf8_lossy(name).into_owned()).filter(|name| !name.is_empty())
 }
 
 fn show_details(reason: &str) -> bool {
@@ -245,6 +333,54 @@ pub fn quote(argument: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_is_opened_again_when_it_lost_the_focus() {
+        let soon = Duration::from_millis(200);
+        let late = Duration::from_secs(2);
+        let mut focus = Focus::default();
+        assert!(!focus.lost(false, soon, 9.0), "not on screen yet");
+        assert!(!focus.lost(true, soon, 9.0));
+        assert!(!focus.lost(false, late, 0.1), "the user is typing");
+        assert!(focus.lost(false, late, 0.7));
+        assert!(!focus.lost(false, soon, 9.0), "the new one is not up yet");
+        assert!(focus.lost(false, late, 9.0));
+        assert!(focus.lost(false, late, 9.0));
+        assert!(!focus.lost(false, late, 9.0), "enough");
+    }
+
+    /// Shows a real Touch ID window for a few seconds:
+    /// cargo test --lib real_prompt -- --ignored --nocapture
+    #[test]
+    #[ignore = "needs a screen"]
+    fn real_prompt_gets_the_focus_back() {
+        let watch = thread::spawn(|| {
+            let mut seen = Vec::new();
+            for tick in 0..60 {
+                if tick == 8 {
+                    let _ = std::process::Command::new("/usr/bin/open")
+                        .args(["-a", "Finder"])
+                        .status();
+                }
+                let front = front_program().unwrap_or_default() == PROMPT;
+                if seen.last() != Some(&front) {
+                    println!("{} ms: focus {front}", tick * 100);
+                    seen.push(front);
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            seen
+        });
+        let mut focus = Focus::default();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while prompt("test itself. This closes by itself", deadline, &mut focus).is_none() {
+            println!("opened again");
+            thread::sleep(Duration::from_millis(300));
+        }
+        let seen = watch.join().unwrap();
+        assert!(focus.renewed > 0);
+        assert!(seen.windows(3).any(|part| part == [true, false, true]));
+    }
 
     #[test]
     fn quotes_arguments_unambiguously() {

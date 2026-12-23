@@ -61,7 +61,48 @@ final class AppLock {
         guard !asking else { return false }
         asking = true
         defer { asking = false }
-        return (try? await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) ?? false
+        await settle()
+        for left in (0...3).reversed() {
+            let context = LAContext()
+            let watcher = Task {
+                guard left > 0, await Self.lostFocus() else { return false }
+                context.invalidate()
+                return true
+            }
+            let allowed = try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            watcher.cancel()
+            guard await watcher.value, allowed != true else { return allowed ?? false }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        return false
+    }
+
+    /// The click that brought the app forward may still be going on. It would take
+    /// the focus from the Touch ID window right away.
+    private func settle() async {
+        for _ in 0..<20 where NSEvent.pressedMouseButtons != 0 || !NSApp.isActive {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        try? await Task.sleep(for: .milliseconds(250))
+    }
+
+    /// The Touch ID window only listens to the sensor while it has the focus. When
+    /// another app takes it away, the window stays on screen and does not react to a
+    /// finger. Then it has to be opened again, but not while somebody is typing.
+    private static func lostFocus() async -> Bool {
+        let opened = ContinuousClock.now
+        var had = false
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
+            let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+            if front == "com.apple.LocalAuthentication.UIAgent" {
+                had = true
+            } else if had || opened.duration(to: .now) > .milliseconds(1500),
+                CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .init(rawValue: ~0)!) > 0.6 {
+                return !Task.isCancelled
+            }
+        }
+        return false
     }
 
     private func watch(
