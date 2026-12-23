@@ -39,8 +39,9 @@ struct Secret: Decodable, Identifiable, Hashable {
     /// The password manager that keeps the value, if it is not in the vault itself.
     let source: String?
 
+    /// Whole calendar days. Negative as soon as the secret has expired.
     var daysLeft: Int? {
-        expiresAt.map { Int(($0.timeIntervalSinceNow / 86_400).rounded(.up)) }
+        expiresAt.map { $0 <= .now ? -1 : Day.count(from: .now, to: $0) }
     }
     var expiresSoon: Bool { daysLeft.map { $0 <= 14 } ?? false }
 }
@@ -75,17 +76,18 @@ enum Request: Encodable, Sendable {
     case status, list, listApprovals
     case history(limit: Int)
     case detect(value: String)
-    case add(name: String, value: String, expiresInDays: Int?, note: String, project: String,
+    case add(name: String, value: String, expiresOn: Date?, note: String, project: String,
         environment: Place?)
     case update(name: String, note: String, project: String, environment: Place?)
-    case replace(name: String, value: String, expiresInDays: Int?)
+    case replace(name: String, value: String, expiresOn: Date?)
+    case setExpiry(name: String, expiresOn: Date?)
     case copy(name: String)
     case remove(name: String)
     case forgetApproval(key: String)
 
     private enum Key: String, CodingKey {
         case type, limit, value, name, note, key, project, environment
-        case expiresInDays = "expires_in_days"
+        case expiresOn = "expires_on"
     }
 
     func encode(to encoder: Encoder) throws {
@@ -100,11 +102,11 @@ enum Request: Encodable, Sendable {
         case .detect(let value):
             try box.encode("Detect", forKey: .type)
             try box.encode(value, forKey: .value)
-        case .add(let name, let value, let days, let note, let project, let environment):
+        case .add(let name, let value, let date, let note, let project, let environment):
             try box.encode("Add", forKey: .type)
             try box.encode(name, forKey: .name)
             try box.encode(value, forKey: .value)
-            try box.encodeIfPresent(days, forKey: .expiresInDays)
+            try box.encodeIfPresent(date.map(Day.code), forKey: .expiresOn)
             try box.encode(note, forKey: .note)
             try box.encode(project, forKey: .project)
             try box.encodeIfPresent(environment, forKey: .environment)
@@ -114,11 +116,15 @@ enum Request: Encodable, Sendable {
             try box.encode(note, forKey: .note)
             try box.encode(project, forKey: .project)
             try box.encodeIfPresent(environment, forKey: .environment)
-        case .replace(let name, let value, let days):
+        case .replace(let name, let value, let date):
             try box.encode("Replace", forKey: .type)
             try box.encode(name, forKey: .name)
             try box.encode(value, forKey: .value)
-            try box.encodeIfPresent(days, forKey: .expiresInDays)
+            try box.encodeIfPresent(date.map(Day.code), forKey: .expiresOn)
+        case .setExpiry(let name, let date):
+            try box.encode("SetExpiry", forKey: .type)
+            try box.encode(name, forKey: .name)
+            try box.encodeIfPresent(date.map(Day.code), forKey: .expiresOn)
         case .copy(let name):
             try box.encode("Copy", forKey: .type)
             try box.encode(name, forKey: .name)
@@ -249,17 +255,21 @@ final class VaultModel {
         return reply?.provider
     }
 
-    func add(name: String, value: String, days: Int?, note: String, project: String, environment: Place?)
+    func add(name: String, value: String, expires: Date?, note: String, project: String, environment: Place?)
         async -> Bool
     {
         let done = await perform(.add(
-            name: name, value: value, expiresInDays: days, note: note, project: project, environment: environment))
+            name: name, value: value, expiresOn: expires, note: note, project: project, environment: environment))
         if done, let added = secrets.first(where: { $0.name == name }) { pane = .secret(added.id) }
         return done
     }
 
-    func replace(_ secret: Secret, value: String, days: Int?) async -> Bool {
-        await perform(.replace(name: secret.name, value: value, expiresInDays: days))
+    func replace(_ secret: Secret, value: String, expires: Date?) async -> Bool {
+        await perform(.replace(name: secret.name, value: value, expiresOn: expires))
+    }
+
+    func expire(_ secret: Secret, on date: Date?) async {
+        _ = await perform(.setExpiry(name: secret.name, expiresOn: date))
     }
 
     /// Leaves out what stays as it is. An empty text clears it.

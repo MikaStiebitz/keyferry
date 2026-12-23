@@ -10,7 +10,7 @@ Keyferry keeps the user's secrets in a local vault. You work with names such as 
 ## Workflow
 
 1. **Look first.** Call `list_secrets`. Reuse a secret that fits the service, the rights you need and the project you work in: `project` groups secrets, and a secret of another project is not yours to use unless the user says so. Several keys of one service differ in `environment` (`development`, `test`, `staging`, `production`): take the one the task names, otherwise the least critical, and never pick `production` on your own.
-2. **Nothing fits, and it is GitHub:** call `request_github_token` with the narrowest permissions and a short lifetime, and set `project`. Tell the user that a Chrome window opened and that they need to choose the repositories and click "Generate token". Then call `list_secrets` with `wait_for_request`; repeat while the status is `pending`.
+2. **Nothing fits, and it is GitHub:** call `request_github_token` with the narrowest permissions and a short lifetime, and set `project`. If the work has a known end date, pass it as `expires_on` (`YYYY-MM-DD`), otherwise use `expires_in_days`. Tell the user that a Chrome window opened and that they need to choose the repositories and click "Generate token". Then call `list_secrets` with `wait_for_request`; repeat while the status is `pending`.
 3. **Nothing fits, and it is another service:** ask the user to add it in the Keyferry app (⌘N) and to tell you the name. Say which rights the key needs. Do not ask for the value in chat.
 4. **Use it.** Call `run_with_secrets` and map the environment variable the program reads to the secret's name.
 
@@ -24,6 +24,7 @@ Keyferry keeps the user's secrets in a local vault. You work with names such as 
 - The user confirms every new combination of command, folder and secret with Touch ID. Later runs of exactly the same command pass without a prompt, so keep command lines stable: put changing input data in files, not in arguments. If you edit a script that an approved command runs, tell the user what changed before you run it again: the approval covers the command line, not the script's content.
 - Say in one sentence what a command does before you start it. The user sees the full command in the prompt.
 - To set a secret at another place, pipe it into the tool that stores it: `["/bin/sh", "-c", "printf %s \"$STRIPE_API_KEY\" | gh secret set STRIPE_API_KEY --repo owner/name"]`. `vercel env add NAME production` and `wrangler secret put NAME` read the value the same way. Do this only when the user asked for it, and never pass the value as an argument.
+- To limit how long a stored secret can be used, call `set_expiry` with an exact date. The user confirms it with Touch ID. The date at the provider stays as it is.
 - For a dev server or test run that reads its configuration from the environment, start the program itself through `run_with_secrets`. Commands end after at most 600 seconds.
 
 | Program | Variable |

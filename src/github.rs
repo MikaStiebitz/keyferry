@@ -1,11 +1,11 @@
 use std::sync::LazyLock;
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use regex::Regex;
 use serde::Deserialize;
 use url::Url;
 
-use crate::vault::Permissions;
+use crate::{date, vault::Permissions};
 
 static NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A[a-z0-9][a-z0-9-]{0,39}\z").unwrap());
@@ -16,17 +16,16 @@ static OWNER: LazyLock<Regex> =
 static VALUE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\Agithub_pat_[A-Za-z0-9_]{36,255}\z").unwrap());
 
-fn default_days() -> u16 {
-    30
-}
+const DEFAULT_DAYS: u16 = 30;
 
 #[derive(Debug, Deserialize)]
 pub struct TokenRequest {
     pub name: String,
     #[serde(alias = "requested_permissions")]
     pub permissions: Permissions,
-    #[serde(default = "default_days")]
-    pub expires_in_days: u16,
+    pub expires_in_days: Option<u16>,
+    /// Calendar day, for example 2027-03-31. Takes the place of `expires_in_days`.
+    pub expires_on: Option<String>,
     #[serde(default)]
     pub description: String,
     pub resource_owner: Option<String>,
@@ -34,6 +33,20 @@ pub struct TokenRequest {
 }
 
 impl TokenRequest {
+    /// GitHub counts in days, so a date becomes the number of days from today.
+    pub fn days(&self) -> Result<u16> {
+        let days = match (&self.expires_on, self.expires_in_days) {
+            (Some(_), Some(_)) => bail!("Give either expires_on or expires_in_days, not both"),
+            (Some(date), None) => u16::try_from(date::days_until(date)?)?,
+            (None, days) => days.unwrap_or(DEFAULT_DAYS),
+        };
+        ensure!(
+            (1..=366).contains(&days),
+            "A GitHub token must be valid for 1 to 366 days"
+        );
+        Ok(days)
+    }
+
     pub fn url(&self) -> Result<Url> {
         ensure!(valid_name(&self.name), "Invalid secret name");
         ensure!(
@@ -47,10 +60,6 @@ impl TokenRequest {
                         && matches!(value.as_str(), "read" | "write" | "admin")
                 }),
             "Invalid GitHub permissions"
-        );
-        ensure!(
-            (1..=366).contains(&self.expires_in_days),
-            "The GitHub lifetime must be between 1 and 366 days"
         );
         ensure!(valid_note(&self.description), "Invalid GitHub description");
         ensure!(
@@ -69,7 +78,7 @@ impl TokenRequest {
             if let Some(owner) = &self.resource_owner {
                 query.append_pair("target_name", owner);
             }
-            query.append_pair("expires_in", &self.expires_in_days.to_string());
+            query.append_pair("expires_in", &self.days()?.to_string());
             query.extend_pairs(&self.permissions);
         }
         Ok(url)
@@ -126,6 +135,17 @@ mod tests {
         request.permissions.remove("target_name");
         request.description.push('\n');
         assert!(request.url().is_err());
+        request.description.pop();
+        let day = |days| (date::today().unwrap() + time::Duration::days(days)).to_string();
+        request.expires_on = Some(day(45));
+        assert!(request.url().unwrap().as_str().contains("&expires_in=45&"));
+        request.expires_in_days = Some(7);
+        assert!(request.url().is_err());
+        request.expires_in_days = None;
+        for days in [0, 367] {
+            request.expires_on = Some(day(days));
+            assert!(request.url().is_err());
+        }
         assert!(!valid_name("../docs"));
         assert!(valid_value(&format!("github_pat_{}", "a".repeat(36))));
         assert!(!valid_value(&format!("github_pat_{}\n", "a".repeat(36))));

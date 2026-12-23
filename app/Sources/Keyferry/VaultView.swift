@@ -8,12 +8,18 @@ struct VaultView: View {
     @AppStorage("opened") private var opened = ""
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var renaming: String?
+    @AppStorage(AppLock.askedKey) private var asked = false
+    @AppStorage(AppLock.key) private var lockable = false
 
     var body: some View {
         @Bindable var model = model
         Group {
-            if lock.locked {
+            if Installer.offered {
+                InstallView()
+            } else if lock.locked {
                 LockedView()
+            } else if !asked && !lockable {
+                WelcomeView()
             } else {
                 switch model.phase {
                 case .loading: Color.clear
@@ -23,7 +29,7 @@ struct VaultView: View {
                 }
             }
         }
-        .containerBackground(for: .window) { WindowGlass(tint: lock.locked ? .accentFill : model.tint) }
+        .containerBackground(for: .window) { WindowGlass(tint: Installer.offered || lock.locked || (!asked && !lockable) ? .accentFill : model.tint) }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .task(id: scenePhase) {
             // Agents add secrets and use them while the window is open.

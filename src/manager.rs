@@ -72,7 +72,7 @@ pub fn fetch(reference: &str, paths: &Paths) -> Result<SecretValue> {
     let output = child
         .stdout
         .take()
-        .ok_or_else(|| anyhow!("Interner Fehler"))?;
+        .ok_or_else(|| anyhow!("Internal error"))?;
     let reader = thread::spawn(move || {
         // Reserved up front, so no half of the value stays behind in memory.
         let mut value = Zeroizing::new(String::with_capacity(LIMIT as usize + 1));

@@ -16,7 +16,7 @@ struct SecretCard<Value: View, Action: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 ProviderMark(provider: provider, size: 18).accessibilityHidden(true)
-                Text(provider.name).fontWeight(.medium)
+                Text(provider.name).fontWeight(.medium).lineLimit(1)
                 Spacer(minLength: 12)
                 if let daysLeft { ExpiryLabel(days: daysLeft) }
             }
@@ -132,12 +132,15 @@ struct ExpiryLabel: View {
             if days <= 3 { Image(systemName: "exclamationmark.triangle.fill").imageScale(.small) }
             Text(text).monospacedDigit()
         }
+        .lineLimit(1).fixedSize()
         .fontWeight(days <= 3 ? .semibold : .regular)
     }
 
     private var text: String {
         switch (days, short) {
-        case (...0, _): "expired"
+        case (..<0, _): "expired"
+        case (0, true): "today"
+        case (0, false): "expires today"
         case (1, true): "1 day"
         case (_, true): "\(days) days"
         case (1, false): "expires tomorrow"

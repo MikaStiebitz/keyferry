@@ -85,13 +85,14 @@
     if (!reply.ok || !reply.request) return;
     openRequest = reply.request;
     const { name, permissions, expires_in_days: days } = reply.request;
+    const until = new Date(Date.now() + days * 864e5).toLocaleDateString('en-US', { dateStyle: 'long' });
     const rights = Object.entries(permissions).map(([key, level]) => `${key}: ${level}`);
     panel.show({
       title: 'Your AI is requesting a GitHub token',
       lines: [
         `Name: ${name}`,
         `Permissions: ${rights.join(', ')}`,
-        `Valid for: ${days} ${days === 1 ? 'day' : 'days'}`,
+        `Valid until: ${until} (${days} ${days === 1 ? 'day' : 'days'})`,
         'Check the permissions, pick the repositories and click “Generate token”. ' +
           'Keyferry takes the value, your AI does not see it.',
       ],

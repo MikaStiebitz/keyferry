@@ -147,7 +147,7 @@ impl Vault {
                     metadata.is_file()
                         && metadata.uid() == unsafe { libc::geteuid() }
                         && metadata.mode() & 0o777 == 0o600,
-                    "Unsichere Tresordatei"
+                    "The vault file is not safe"
                 );
                 let mut file = Vec::new();
                 input.read_to_end(&mut file)?;

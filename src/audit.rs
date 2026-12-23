@@ -80,7 +80,7 @@ impl Audit {
             metadata.is_file()
                 && metadata.uid() == unsafe { libc::geteuid() }
                 && metadata.mode() & 0o777 == 0o600,
-            "Unsafe audit file"
+            "The audit file is not safe"
         );
         let audit = Self {
             file: Mutex::new(file),

@@ -123,7 +123,7 @@ impl Session {
             profile.is_dir()
                 && profile.uid() == unsafe { libc::geteuid() }
                 && profile.mode() & 0o777 == 0o700,
-            "Unsicheres Chrome-Profil"
+            "The Chrome profile is not safe"
         );
         let profile = paths
             .chrome_profile

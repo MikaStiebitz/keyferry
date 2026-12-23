@@ -26,7 +26,7 @@ use crate::{
     audit::{Audit, Context, Event},
     chrome::Chrome,
     clipboard::{self, Clipboard},
-    detect,
+    date, detect,
     github::{TokenRequest, clean_project, valid_name, valid_note, valid_value},
     keychain::{load_or_create, random_id},
     manager,
@@ -51,6 +51,8 @@ struct OpenRequest {
     id: String,
     token: TokenRequest,
     expires: Instant,
+    /// How long GitHub is asked to keep the token valid.
+    days: u16,
 }
 
 #[derive(Default)]
@@ -223,6 +225,7 @@ impl Daemon {
 
     fn request_token(&self, mut token: TokenRequest) -> Result<Vec<u8>> {
         let url = token.url()?;
+        let days = token.days()?;
         token.project = clean_project(token.project)?;
         let mut state = self.capture.lock().unwrap();
         self.refresh(&mut state)?;
@@ -252,6 +255,7 @@ impl Daemon {
         state.open = Some(OpenRequest {
             id: id.clone(),
             token,
+            days,
             expires: Instant::now() + REQUEST_LIFETIME,
         });
         Ok(protocol::encode_response(&Response::Pending {
@@ -318,7 +322,7 @@ impl Daemon {
             request_id: &open.id,
             name: &open.token.name,
             permissions: &open.token.permissions,
-            expires_in_days: open.token.expires_in_days,
+            expires_in_days: open.days,
         });
         Ok(protocol::encode_response(&Response::CurrentCapture(
             capture,
@@ -348,7 +352,7 @@ impl Daemon {
                 name: open.token.name.clone(),
                 provider: "github".into(),
                 created_at: now,
-                expires_at: Some(now + time::Duration::days(open.token.expires_in_days.into())),
+                expires_at: Some(now + time::Duration::days(open.days.into())),
                 requested_permissions: open.token.permissions.clone(),
                 resource_owner: open.token.resource_owner.clone(),
                 note: Some(open.token.description.clone()).filter(|note| !note.is_empty()),
@@ -516,7 +520,7 @@ impl Daemon {
         &self,
         name: String,
         value: SecretValue,
-        days: Option<u16>,
+        expires_on: Option<String>,
         note: String,
         project: Option<String>,
         environment: Option<Environment>,
@@ -525,14 +529,14 @@ impl Daemon {
         ensure!(valid_note(&note), "Invalid note");
         let project = clean_project(project)?;
         let (value, provider, source) = self.accept(value)?;
-        let created_at = now();
+        let expires_at = date::expiry(expires_on.as_deref())?;
         let secret = Secret {
             metadata: SecretMetadata {
                 id: random_id()?,
                 name: name.clone(),
                 provider: provider.into(),
-                created_at,
-                expires_at: expiry(created_at, days)?,
+                created_at: now(),
+                expires_at,
                 requested_permissions: Default::default(),
                 resource_owner: None,
                 note: Some(note).filter(|note| !note.is_empty()),
@@ -547,11 +551,17 @@ impl Daemon {
         Ok(ok_response())
     }
 
-    fn replace(&self, name: &str, value: SecretValue, days: Option<u16>) -> Result<Vec<u8>> {
+    fn replace(
+        &self,
+        name: &str,
+        value: SecretValue,
+        expires_on: Option<String>,
+    ) -> Result<Vec<u8>> {
+        let expires_at = date::expiry(expires_on.as_deref())?;
         let (value, provider, source) = self.accept(value)?;
         let found = self.find(name)?;
         let mut metadata = found.metadata.clone();
-        metadata.expires_at = expiry(now(), days)?;
+        metadata.expires_at = expires_at;
         metadata.provider = provider.into();
         metadata.source = source;
         self.confirm(name, "replace the secret {} with a new value")?;
@@ -577,6 +587,26 @@ impl Daemon {
         metadata.note = Some(note).filter(|note| !note.is_empty());
         metadata.project = project;
         metadata.environment = environment;
+        let value = SecretValue::new(Zeroizing::new(found.value.expose().to_owned()));
+        self.vault
+            .lock()
+            .unwrap()
+            .replace(&found, Secret { metadata, value })?;
+        self.audit.log_named(Event::Updated, name);
+        Ok(ok_response())
+    }
+
+    /// The date guards every use, so moving it needs the user, whoever asks.
+    fn set_expiry(&self, name: &str, expires_on: Option<String>) -> Result<Vec<u8>> {
+        let expires_at = date::expiry(expires_on.as_deref())?;
+        let found = self.find(name)?;
+        let action = match &expires_on {
+            Some(date) => format!("let the secret {{}} expire on {date}"),
+            None => "let the secret {} never expire".into(),
+        };
+        self.confirm(name, &action)?;
+        let mut metadata = found.metadata.clone();
+        metadata.expires_at = expires_at;
         let value = SecretValue::new(Zeroizing::new(found.value.expose().to_owned()));
         self.vault
             .lock()
@@ -695,11 +725,11 @@ impl Daemon {
             Request::Add {
                 name,
                 value,
-                expires_in_days,
+                expires_on,
                 note,
                 project,
                 environment,
-            } => self.add(name, value, expires_in_days, note, project, environment),
+            } => self.add(name, value, expires_on, note, project, environment),
             Request::Update {
                 name,
                 note,
@@ -709,8 +739,9 @@ impl Daemon {
             Request::Replace {
                 name,
                 value,
-                expires_in_days,
-            } => self.replace(&name, value, expires_in_days),
+                expires_on,
+            } => self.replace(&name, value, expires_on),
+            Request::SetExpiry { name, expires_on } => self.set_expiry(&name, expires_on),
             Request::Copy { name } => self.copy(&name),
             Request::Remove { name } => self.remove(&name),
             Request::History { limit } => Ok(protocol::encode_response(&Response::History {
@@ -783,14 +814,6 @@ fn checked(value: SecretValue) -> Result<(SecretValue, &'static str)> {
         clean.push('\n');
     }
     Ok((SecretValue::new(clean), provider))
-}
-
-fn expiry(from: OffsetDateTime, days: Option<u16>) -> Result<Option<OffsetDateTime>> {
-    ensure!(
-        days.is_none_or(|days| (1..=3660).contains(&days)),
-        "Invalid lifetime"
-    );
-    Ok(days.map(|days| from + time::Duration::days(days.into())))
 }
 
 fn ok_response() -> Vec<u8> {

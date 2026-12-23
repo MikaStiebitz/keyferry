@@ -8,6 +8,10 @@ final class AppLock {
     static let key = "lock"
     static let delayKey = "lockAfter"
     static let delay = 5
+    /// Whether the question after the installation has been answered.
+    static let askedKey = "lockAsked"
+
+    static let touchID = LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
 
     private(set) var locked: Bool
     private(set) var asking = false
@@ -35,10 +39,11 @@ final class AppLock {
     }
 
     /// Whoever wants to change the lock has to be able to open it.
-    func set(_ on: Bool) async {
-        guard on != enabled, await confirm(on ? "turn on the app lock" : "turn off the app lock") else { return }
+    @discardableResult func set(_ on: Bool) async -> Bool {
+        guard on != enabled, await confirm(on ? "turn on the app lock" : "turn off the app lock") else { return false }
         UserDefaults.standard.set(on, forKey: Self.key)
         locked = false
+        return true
     }
 
     private func lockLater() {
@@ -101,5 +106,45 @@ struct LockedView: View {
             asked = true
             await lock.unlock()
         }
+    }
+}
+
+/// The first thing after the installation: should the vault open for everyone at this Mac?
+struct WelcomeView: View {
+    @Environment(AppLock.self) private var lock
+    @AppStorage(AppLock.askedKey) private var asked = false
+
+    private var method: String { AppLock.touchID ? "Touch ID" : "your Mac password" }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            AppIcon()
+            Text("Protect Keyferry with \(method)?")
+                .font(.system(size: 26, weight: .semibold, design: .rounded)).padding(.top, 20)
+            Text(
+                AppLock.touchID
+                    ? "Then only you can open the vault on this Mac. Your Mac password works as well."
+                    : "Then only you can open the vault on this Mac.")
+                .foregroundStyle(.secondary).padding(.top, 6)
+            Flow(spacing: 12, centered: true) {
+                Button { Task { if await lock.set(true) { asked = true } } } label: {
+                    Label("Use \(method)", systemImage: AppLock.touchID ? "touchid" : "lock").padding(.horizontal, 6)
+                }
+                .buttonStyle(.glassProminent).tint(.accentFill)
+                .keyboardShortcut(.defaultAction)
+                Button("Continue Without") { asked = true }.buttonStyle(.glass)
+            }
+            .controlSize(.extraLarge)
+            .disabled(lock.asking)
+            .padding(.top, 26)
+            Text("Copying a key and new commands always ask first, either way. You can change this in Settings (⌘,).")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true).padding(.top, 22)
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: 460)
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .toolbar(removing: .title)
     }
 }

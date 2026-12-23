@@ -68,7 +68,8 @@ pub enum Request {
     Add {
         name: String,
         value: SecretValue,
-        expires_in_days: Option<u16>,
+        /// Calendar day, for example 2027-03-31.
+        expires_on: Option<String>,
         #[serde(default)]
         note: String,
         project: Option<String>,
@@ -84,7 +85,13 @@ pub enum Request {
     Replace {
         name: String,
         value: SecretValue,
-        expires_in_days: Option<u16>,
+        /// Calendar day, for example 2027-03-31.
+        expires_on: Option<String>,
+    },
+    /// Without a date the secret never expires.
+    SetExpiry {
+        name: String,
+        expires_on: Option<String>,
     },
     Copy {
         name: String,

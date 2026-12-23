@@ -25,8 +25,10 @@ struct TokenParams {
     name: String,
     /// GitHub fine-grained permissions with their level (read, write or admin), for example {"contents": "read"}. Ask for as little as possible.
     permissions: BTreeMap<String, String>,
-    /// Lifetime in days, 1 to 366. Default 30.
+    /// Lifetime in days, 1 to 366. Default 30. Leave it out when you set expires_on.
     expires_in_days: Option<u16>,
+    /// Exact last day the token is valid, as YYYY-MM-DD, at most 366 days ahead. Use it when the work has a known end date.
+    expires_on: Option<String>,
     /// What the token is for. Shown on GitHub, at most 200 characters.
     description: Option<String>,
     /// User or organization that owns the repositories. Default: the user's own account.
@@ -40,6 +42,15 @@ struct TokenParams {
 struct ListParams {
     /// A request_id from request_github_token. Waits up to 45 seconds for that request to finish.
     wait_for_request: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ExpiryParams {
+    /// Name of the secret.
+    name: String,
+    /// Last day the secret may be used, as YYYY-MM-DD. Leave it out so the secret never expires.
+    expires_on: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -62,7 +73,7 @@ struct Keyferry;
 async fn respond(work: impl FnOnce() -> Result<Value> + Send + 'static) -> CallToolResult {
     let result = tokio::task::spawn_blocking(work)
         .await
-        .unwrap_or_else(|_| Err(anyhow!("Interner Fehler")));
+        .unwrap_or_else(|_| Err(anyhow!("Internal error")));
     match result {
         Ok(value) => CallToolResult::structured(value),
         Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
@@ -98,6 +109,7 @@ impl Keyferry {
                     "name": p.name,
                     "permissions": p.permissions,
                     "expires_in_days": p.expires_in_days,
+                    "expires_on": p.expires_on,
                     "description": p.description,
                     "resource_owner": p.resource_owner,
                     "project": p.project,
@@ -126,6 +138,26 @@ impl Keyferry {
                 reply["request"] = status;
             }
             Ok(reply)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Set the exact day a stored secret expires in Keyferry. Afterwards no command gets it any more. The user confirms with Touch ID. This does not change the expiry date at the provider.",
+        annotations(
+            title = "Set an expiry date",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn set_expiry(&self, Parameters(p): Parameters<ExpiryParams>) -> CallToolResult {
+        respond(move || {
+            client::request(message(
+                "SetExpiry",
+                json!({"name": p.name, "expires_on": p.expires_on}),
+            ))
         })
         .await
     }

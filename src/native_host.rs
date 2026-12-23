@@ -39,7 +39,7 @@ pub fn origin() -> String {
 }
 
 pub fn serve(caller: &str) -> Result<()> {
-    ensure!(caller == origin(), "Unbekannte Erweiterung");
+    ensure!(caller == origin(), "Unknown extension");
     let reply = match read(&mut io::stdin().lock()).and_then(forward) {
         Ok(reply) => reply,
         Err(error) => json!({"ok": false, "message": error.to_string()}),

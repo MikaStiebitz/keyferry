@@ -12,7 +12,7 @@ struct KeyferryApp: App {
             VaultView()
                 .environment(model)
                 .environment(lock)
-                .frame(minWidth: 760, minHeight: 480)
+                .frame(minWidth: 680, minHeight: 480)
                 .tint(.accent)
                 .onAppear { look.apply() }
         }

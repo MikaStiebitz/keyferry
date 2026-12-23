@@ -7,7 +7,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc,
+    sync::{LazyLock, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -112,7 +112,12 @@ fn replace_folder(from: &Path, to: &Path) -> Result<()> {
     let folder = to.parent().ok_or_else(|| anyhow!("Invalid path"))?;
     private_dir(folder)?;
     let temporary = folder.join(format!(".keyferry-{}", keychain::random_id()?));
-    let copied = quiet(Command::new("/usr/bin/ditto").arg(from).arg(&temporary));
+    let copied = quiet(
+        Command::new("/usr/bin/ditto")
+            .arg("--noqtn")
+            .arg(from)
+            .arg(&temporary),
+    );
     if !copied {
         let _ = remove(&temporary);
         bail!("Could not copy: {}", from.display());
@@ -138,6 +143,17 @@ fn signed_by_developer(path: &Path) -> bool {
             .arg(path),
     )
 }
+
+/// The app whose `Contents/Resources/Setup` this folder is.
+fn app_around(folder: &Path) -> Result<Option<PathBuf>> {
+    let folder = folder.canonicalize()?;
+    Ok(folder
+        .ends_with("Contents/Resources/Setup")
+        .then(|| folder.ancestors().nth(3).map(Path::to_owned))
+        .flatten())
+}
+
+static LOGIN_PATH: LazyLock<Option<String>> = LazyLock::new(login_path);
 
 /// PATH of the user's login shell, because launchd starts us without it.
 fn login_path() -> Option<String> {
@@ -256,7 +272,11 @@ fn with_launchd(arguments: &[&str]) -> bool {
 
 fn options(arguments: &[&str]) -> Result<Options> {
     let mut options = Options {
-        from: PathBuf::new(),
+        // The app carries everything the setup needs, next to this program.
+        from: std::env::current_exe()?
+            .parent()
+            .unwrap_or(Path::new("/"))
+            .into(),
         claude: false,
         codex: false,
         // Tests must never touch the real settings of the agents.
@@ -284,7 +304,7 @@ fn options(arguments: &[&str]) -> Result<Options> {
     options.find_agents &= !options.claude && !options.codex;
     ensure!(
         options.from.join("extension/manifest.json").is_file(),
-        "Please install with the install script"
+        "Please install with the app or the install script"
     );
     Ok(options)
 }
@@ -309,7 +329,7 @@ pub fn setup(arguments: &[&str]) -> Result<()> {
         write(&binary, &fs::read(&own)?, 0o700)?;
     }
     replace_folder(&options.from.join("extension"), &paths.extension)?;
-    if let Some(path) = login_path() {
+    if let Some(path) = &*LOGIN_PATH {
         write(
             &paths.config,
             &serde_json::to_vec_pretty(&json!({"path": path}))?,
@@ -328,9 +348,17 @@ pub fn setup(arguments: &[&str]) -> Result<()> {
         }))?,
         0o600,
     )?;
-    let app = options.from.join("Keyferry.app");
-    if app.is_dir() {
-        replace_folder(&app, &home.app)?;
+    let app = app_around(&options.from)?;
+    if let Some(app) = &app {
+        if options.launchd {
+            // An open window of the old version would keep running next to the new one.
+            let program = home.app.join("Contents/MacOS/Keyferry");
+            let pattern = format!("^{}$", regex::escape(&program.to_string_lossy()));
+            quiet(Command::new("/usr/bin/pkill").args(["-f", &pattern]));
+        }
+        if *app != home.app {
+            replace_folder(app, &home.app)?;
+        }
     }
     if home.link.parent().is_some_and(Path::is_dir) && replaceable(&home.link, &binary) {
         remove(&home.link)?;
@@ -361,11 +389,15 @@ pub fn setup(arguments: &[&str]) -> Result<()> {
             println!("✓ {name} knows Keyferry (MCP server and skill). New sessions will use it.");
         }
     }
-    if app.is_dir() {
+    if app.is_some() {
         println!(
             "  Open the vault: open {}",
             quote(&home.app.to_string_lossy())
         );
+        if options.launchd {
+            // `-n`, because the app that started this setup may still be running.
+            quiet(Command::new("/usr/bin/open").arg("-n").arg(&home.app));
+        }
     }
     Ok(())
 }
@@ -378,8 +410,17 @@ fn replaceable(link: &Path, binary: &Path) -> bool {
     }
 }
 
+/// The app starts without the PATH of the shell, where the agents are found.
+fn agent(client: &str) -> Command {
+    let mut command = Command::new(client);
+    if let Some(path) = &*LOGIN_PATH {
+        command.env("PATH", path);
+    }
+    command
+}
+
 fn installed(client: &str) -> bool {
-    quiet(Command::new(client).arg("--version"))
+    quiet(agent(client).arg("--version"))
 }
 
 fn register(client: &str, binary: &Path) -> Result<()> {
@@ -391,14 +432,14 @@ fn register(client: &str, binary: &Path) -> Result<()> {
     };
     // An older entry may point elsewhere; adding does not replace it.
     quiet(
-        Command::new(client)
+        agent(client)
             .args(["mcp", "remove"])
             .args(scope)
             .arg("keyferry"),
     );
     ensure!(
         quiet(
-            Command::new(client)
+            agent(client)
                 .args(["mcp", "add"])
                 .args(scope)
                 .args(["keyferry", "--"])
@@ -444,7 +485,7 @@ pub fn uninstall(arguments: &[&str]) -> Result<()> {
                 &[]
             };
             quiet(
-                Command::new(client)
+                agent(client)
                     .args(["mcp", "remove"])
                     .args(scope)
                     .arg("keyferry"),

@@ -11,11 +11,10 @@ main() {
   folder="$(mktemp -d)"
   trap 'rm -rf "$folder"' EXIT
   echo "Downloading Keyferry …"
-  curl -fsSL "@ADDRESS@/@NAME@" -o "$folder/package.tar.gz"
-  echo "@SUM@  $folder/package.tar.gz" | shasum -a 256 -c --quiet - || fail "The package is damaged."
-  mkdir "$folder/keyferry"
-  tar -xzf "$folder/package.tar.gz" -C "$folder/keyferry"
-  "$folder/keyferry/keyferry" setup --from "$folder/keyferry" --allow-adhoc "$@"
+  curl -fsSL "@ADDRESS@/@NAME@" -o "$folder/@NAME@"
+  echo "@SUM@  $folder/@NAME@" | shasum -a 256 -c --quiet - || fail "The package is damaged."
+  ditto -x -k "$folder/@NAME@" "$folder"
+  "$folder/Keyferry.app/Contents/Resources/Setup/keyferry" setup --allow-adhoc "$@"
 }
 
 # Called last, so a download that breaks off runs nothing.

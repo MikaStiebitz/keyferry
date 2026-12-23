@@ -5,6 +5,7 @@ mod chrome;
 mod client;
 mod clipboard;
 mod daemon;
+mod date;
 mod detect;
 mod github;
 mod keychain;

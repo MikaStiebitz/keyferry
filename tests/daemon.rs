@@ -302,7 +302,7 @@ fn own_secrets_can_be_added_replaced_and_copied_without_showing_a_value() {
     const NEW: &str = "sk_test_Zy9Xw8Vu7Ts6Rq5Po4Nm";
     let fixture = Fixture::start("allow");
     let add = |name: &str, value: &str| {
-        fixture.request(json!({"type": "Add", "name": name, "value": value, "expires_in_days": 30, "note": "Testkonto"}))
+        fixture.request(json!({"type": "Add", "name": name, "value": value, "expires_on": "2030-01-31", "note": "Test account"}))
     };
     assert_eq!(
         add(NAME, "\n sk_test_Ab1Cd2Ef3Gh4Ij5Kl6Mn7\n"),
@@ -314,14 +314,31 @@ fn own_secrets_can_be_added_replaced_and_copied_without_showing_a_value() {
             .unwrap()
             .contains("already taken")
     );
-    assert!(add("Falsch!", NEW)["error"].is_string());
-    let short = add("kurz", "secret1");
+    assert!(add("Wrong!", NEW)["error"].is_string());
+    let short = add("short", "secret1");
     assert!(!short.to_string().contains("secret1"), "{short}");
 
     let secret = fixture.request(json!({"type": "List"}))["secrets"][0].clone();
     assert_eq!(secret["provider"], "stripe-test");
-    assert_eq!(secret["note"], "Testkonto");
+    assert_eq!(secret["note"], "Test account");
     assert!(secret.get("value").is_none());
+    assert!(secret["expires_at"].as_str().unwrap().starts_with("2030-0"));
+
+    // An exact day, confirmed by the user, and never one that has passed.
+    let expire = |date: &str| {
+        fixture.request(json!({"type": "SetExpiry", "name": NAME, "expires_on": date}))
+    };
+    assert!(
+        expire("2020-01-01")["error"]
+            .as_str()
+            .unwrap()
+            .contains("past")
+    );
+    assert_eq!(expire("2031-05-31"), json!({"ok": true}));
+    assert!(fixture.approvals().last().unwrap().contains("2031-05-31"));
+    let dated = fixture.request(json!({"type": "List"}))["secrets"][0].clone();
+    assert!(dated["expires_at"].as_str().unwrap().starts_with("2031-0"));
+    assert_eq!(dated["id"], secret["id"]);
 
     assert_eq!(fixture.run(&["/usr/bin/printenv", "T"], 2)["exit_code"], 0);
     let approvals = fixture.approvals().len();
@@ -421,11 +438,12 @@ fn linked_secret_stays_in_the_password_manager() {
     assert!(approvals[0].contains("(Production, as KEY)"));
 
     // Notes and projects change without touching value or approvals.
-    let update = json!({"type": "Update", "name": "stripe-shop", "note": "Kasse", "project": ""});
+    let update =
+        json!({"type": "Update", "name": "stripe-shop", "note": "Checkout", "project": ""});
     assert_eq!(fixture.request(update), json!({"ok": true}));
     let list = fixture.request(json!({"type": "List"}));
     assert_eq!(list["secrets"][0]["project"], Value::Null);
-    assert_eq!(list["secrets"][0]["note"], "Kasse");
+    assert_eq!(list["secrets"][0]["note"], "Checkout");
     assert_eq!(fixture.request(run.clone())["exit_code"], 0);
     assert_eq!(fixture.approvals().len(), 1);
 
@@ -433,7 +451,7 @@ fn linked_secret_stays_in_the_password_manager() {
     assert!(fixture.request(run)["error"].is_string());
     for file in ["vault.bin", "audit.log"] {
         let bytes = fs::read(fixture.path().join(file)).unwrap();
-        for text in [VALUE, REFERENCE, "stripe-shop", "Kasse"] {
+        for text in [VALUE, REFERENCE, "stripe-shop", "Checkout"] {
             assert!(
                 !bytes
                     .windows(text.len())

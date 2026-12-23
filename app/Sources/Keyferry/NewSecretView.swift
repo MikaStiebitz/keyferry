@@ -11,7 +11,7 @@ struct NewSecretView: View {
     /// Follows the key until the user decides.
     private var environment: Place? { chosen ?? .guess(provider: detected, name: name) }
     @State private var detected: String?
-    @State private var lifetime: Int?
+    @State private var expires: Date?
     @FocusState private var focus: Entry?
 
     private enum Entry { case value, name, project, note }
@@ -37,14 +37,14 @@ struct NewSecretView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
-                SecretCard(provider: kind, name: name.isEmpty ? "New Secret" : name, daysLeft: lifetime, height: 160) {
+                SecretCard(provider: kind, name: name.isEmpty ? "New Secret" : name, daysLeft: expires.map { Day.count(from: .now, to: $0) }, height: 160) {
                     if cleanValue.isEmpty { Text("Paste a key and Keyferry tells you what it is.") } else { MaskedValue() }
                 } action: {
                 }
                 form
             }
             .frame(maxWidth: 640)
-            .padding(.horizontal, 26)
+            .contentMargin()
             .padding(.vertical, 12)
             .frame(maxWidth: .infinity)
         }
@@ -85,7 +85,7 @@ struct NewSecretView: View {
                     Text(detected == nil ? "Unknown kind, stored as a general secret." : "Recognized: \(kind.name)")
                 }
             }
-            HStack(alignment: .top, spacing: 16) {
+            Pair {
                 Field(label: "Name", focused: focus == .name) {
                     TextField("Name", text: $name, prompt: Text("stripe-test-1")).focused($focus, equals: .name)
                 } hint: {
@@ -106,7 +106,7 @@ struct NewSecretView: View {
                     if project.count > 40 { problem("At most 40 characters.") }
                 }
             }
-            HStack(alignment: .top, spacing: 16) {
+            Pair {
                 Field(label: "Note", focused: focus == .note) {
                     TextField("Note", text: $note, prompt: Text("What is it for?")).focused($focus, equals: .note)
                 } hint: {
@@ -114,7 +114,7 @@ struct NewSecretView: View {
                 Field(label: "Environment", focused: false) { environmentMenu } hint: {
                 }
             }
-            LifetimePicker(days: $lifetime)
+            ExpiryPicker(date: $expires)
             HStack {
                 Spacer()
                 Button("Cancel") { model.pane = model.visible.first.map { .secret($0.id) } }
@@ -175,27 +175,8 @@ struct NewSecretView: View {
     private func save() {
         Task {
             let saved = await model.add(
-                name: name, value: cleanValue, days: lifetime, note: note, project: project, environment: environment)
+                name: name, value: cleanValue, expires: expires, note: note, project: project, environment: environment)
             if saved { value = "" }
-        }
-    }
-}
-
-struct LifetimePicker: View {
-    @Binding var days: Int?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Expires").fontWeight(.medium)
-            Picker("Expires", selection: $days) {
-                Text("Never").tag(Int?.none)
-                Text("30 days").tag(Int?.some(30))
-                Text("90 days").tag(Int?.some(90))
-                Text("1 year").tag(Int?.some(365))
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.large)
         }
     }
 }

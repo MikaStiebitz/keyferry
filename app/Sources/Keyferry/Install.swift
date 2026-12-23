@@ -1,0 +1,95 @@
+import SwiftUI
+
+/// The downloaded app brings the background service, the Chrome extension and the skill along.
+enum Installer {
+    static let setup = Bundle.main.resourceURL?.appending(path: "Setup/keyferry")
+    static let home = URL.homeDirectory.appending(path: "Applications/Keyferry.app")
+    static let update = FileManager.default.isExecutableFile(atPath: Bridge.binary.path)
+    static let chrome = FileManager.default.fileExists(atPath: "/Applications/Google Chrome.app")
+
+    /// Whether this copy still has to be installed, or is newer than the installed one.
+    static let offered: Bool = {
+        #if DEBUG
+        if let wanted = ProcessInfo.processInfo.environment["KEYFERRY_INSTALL"] { return wanted == "1" }
+        #endif
+        guard let setup, FileManager.default.isExecutableFile(atPath: setup.path) else { return false }
+        guard update, let installed = version(of: Bundle(url: home)) else { return true }
+        guard let own = version(of: .main) else { return false }
+        return own.compare(installed, options: .numeric) == .orderedDescending
+    }()
+
+    private static func version(of bundle: Bundle?) -> String? {
+        bundle?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    }
+
+    /// Returns what went wrong, or nothing.
+    static func run() async -> String? {
+        guard let setup else { return "The download is incomplete." }
+        return await Task.detached {
+            let process = Process()
+            let errors = Pipe()
+            process.executableURL = setup
+            process.arguments = ["setup", "--allow-adhoc"]
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = errors
+            do { try process.run() } catch { return error.localizedDescription }
+            let text = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            if process.terminationStatus == 0 { return nil }
+            return text.isEmpty ? "The installation did not finish." : text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.value
+    }
+}
+
+struct InstallView: View {
+    @State private var working = false
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            AppIcon()
+            Text(Installer.update ? "Update Keyferry" : "Install Keyferry")
+                .font(.system(size: 26, weight: .semibold, design: .rounded)).padding(.top, 20)
+            Text(
+                Installer.update
+                    ? "Your keys and approvals stay as they are."
+                    : "This starts the background service and sets up Claude Code and Codex, whichever you use.")
+                .foregroundStyle(.secondary).padding(.top, 6)
+            Button(action: install) {
+                Text(working ? "Installing …" : Installer.update ? "Update" : "Install").padding(.horizontal, 14)
+            }
+            .buttonStyle(.glassProminent).tint(.accentFill).controlSize(.extraLarge)
+            .keyboardShortcut(.defaultAction)
+            .disabled(working)
+            .padding(.top, 26)
+            Group {
+                if let problem {
+                    Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red).textSelection(.enabled)
+                } else if !Installer.chrome {
+                    Text("Google Chrome is missing. You need it so your agent can request GitHub tokens.")
+                } else {
+                    Text("The app goes into the Applications folder of your home folder.")
+                }
+            }
+            .font(.callout).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true).padding(.top, 22)
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: 460)
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .toolbar(removing: .title)
+    }
+
+    private func install() {
+        working = true
+        problem = nil
+        Task {
+            problem = await Installer.run()
+            working = false
+            // The setup has opened the installed copy.
+            if problem == nil { NSApp.terminate(nil) }
+        }
+    }
+}

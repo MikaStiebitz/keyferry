@@ -115,7 +115,7 @@ impl Paths {
             metadata.is_file()
                 && metadata.uid() == unsafe { libc::geteuid() }
                 && metadata.mode() & 0o777 == 0o600,
-            "Unsichere Daemon-Sperrdatei"
+            "The daemon lock file is not safe"
         );
         ensure!(
             unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,

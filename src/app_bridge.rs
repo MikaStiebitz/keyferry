@@ -21,6 +21,7 @@ const ALLOWED: &[&str] = &[
     "Add",
     "Replace",
     "Update",
+    "SetExpiry",
     "Copy",
     "Remove",
     "ForgetApproval",

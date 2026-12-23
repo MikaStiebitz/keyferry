@@ -5,7 +5,7 @@ struct SecretDetail: View {
     let secret: Secret
     @State private var replacing = false
     @State private var newValue = ""
-    @State private var lifetime: Int?
+    @State private var expires: Date?
     @FocusState private var editing: Bool
 
     private var copied: Copied? { model.copied?.name == secret.name ? model.copied : nil }
@@ -15,7 +15,7 @@ struct SecretDetail: View {
             VStack(alignment: .leading, spacing: 18) {
                 card
                 if replacing { replaceForm }
-                HStack(spacing: 12) {
+                Flow(spacing: 12) {
                     ProjectMenu(secret: secret)
                     Menu {
                         PlaceChoices(secret: secret)
@@ -31,12 +31,12 @@ struct SecretDetail: View {
                     }
                     .menuStyle(.button).buttonStyle(QuietButtonStyle()).fixedSize()
                     .accessibilityLabel(secret.environment.map { "Environment \($0.name)" } ?? "Choose an environment")
-                    NoteLine(secret: secret)
+                    NoteLine(secret: secret).layoutValue(key: Flow.FillsRow.self, value: 180)
                 }
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .top, spacing: 18) {
                         approvals.frame(minWidth: 330)
-                        runs.frame(width: 250)
+                        runs.frame(minWidth: 230, maxWidth: 300)
                     }
                     VStack(spacing: 18) {
                         approvals
@@ -45,8 +45,8 @@ struct SecretDetail: View {
                 }
                 facts
             }
-            .frame(maxWidth: 820)
-            .padding(.horizontal, 26)
+            .frame(maxWidth: 980)
+            .contentMargin()
             .padding(.vertical, 12)
             .frame(maxWidth: .infinity)
         }
@@ -104,14 +104,14 @@ struct SecretDetail: View {
             } hint: {
                 Text("The name and the approved commands stay.")
             }
-            LifetimePicker(days: $lifetime)
+            ExpiryPicker(date: $expires)
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel, action: closeReplace)
                     .buttonStyle(QuietButtonStyle()).keyboardShortcut(.cancelAction)
                 Button("Replace") {
                     Task {
-                        if await model.replace(secret, value: newValue, days: lifetime) { closeReplace() }
+                        if await model.replace(secret, value: newValue, expires: expires) { closeReplace() }
                     }
                 }
                 .buttonStyle(.glassProminent).tint(secret.kind.color)
@@ -164,9 +164,9 @@ struct SecretDetail: View {
 
     private var facts: some View {
         Pane(title: "Details") {
-            HStack(alignment: .top, spacing: 36) {
+            Flow(spacing: 36, lineSpacing: 16) {
                 fact("Created", secret.createdAt.day)
-                fact("Expires", secret.expiresAt?.day ?? "Never")
+                ExpiryFact(secret: secret)
                 if let owner = secret.resourceOwner { fact("Owner", owner) }
                 if !secret.requestedPermissions.isEmpty {
                     fact("Requested permissions", secret.requestedPermissions.sorted { $0.key < $1.key }
