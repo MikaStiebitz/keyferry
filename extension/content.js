@@ -67,7 +67,7 @@
       masker.forget(token);
       panel.show({
         title: `Saved as ${request.name}`,
-        lines: ['Your AI only knows the name. This window will close in a moment.'],
+        lines: ['Your AI only knows the name. This page closes in a moment.'],
       });
       return;
     }
@@ -105,11 +105,11 @@
   async function cancel(request) {
     const reply = await send({ type: 'cancel', request_id: request.request_id });
     if (!reply.ok) {
-      panel.show({ title: 'Could not cancel', lines: ['Just close this window.'] });
+      panel.show({ title: 'Could not cancel', lines: ['Just close this page.'] });
       return;
     }
     openRequest = null;
-    panel.show({ title: 'Request cancelled', lines: ['You can close this window.'] });
+    panel.show({ title: 'Request cancelled', lines: ['You can close this page.'] });
   }
 
   new MutationObserver((mutations) => {

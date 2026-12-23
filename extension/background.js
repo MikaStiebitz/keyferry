@@ -3,6 +3,14 @@
 const HOST = 'dev.keyferry.host';
 const UNAVAILABLE = { ok: false, message: 'Keyferry cannot be reached.' };
 const REQUEST_ID = /^[0-9a-f]{32}$/;
+const OPEN_PAGE = chrome.runtime.getURL('open.html');
+const CLOSE_DELAY = 3000;
+
+const native = (message) => new Promise((resolve) => {
+  chrome.runtime.sendNativeMessage(HOST, message, (reply) => {
+    resolve(chrome.runtime.lastError || !reply ? UNAVAILABLE : reply);
+  });
+});
 
 // Rebuild every message from checked fields, so nothing else a compromised
 // page process might send reaches the native host.
@@ -44,14 +52,118 @@ function trustedOrigin(sender) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  const origin = trustedOrigin(sender);
-  const hostMessage = origin ? toHostMessage(message, origin) : null;
-  if (!hostMessage) {
-    sendResponse(UNAVAILABLE);
-    return false;
-  }
-  chrome.runtime.sendNativeMessage(HOST, hostMessage, (reply) => {
-    sendResponse(chrome.runtime.lastError || !reply ? UNAVAILABLE : reply);
-  });
+  answer(message, sender).then(sendResponse, () => sendResponse(UNAVAILABLE));
   return true;
 });
+
+async function answer(message, sender) {
+  if (sender.id === chrome.runtime.id && sender.url === OPEN_PAGE) {
+    return message?.type === 'claim' && sender.tab ? claim(sender.tab.id) : UNAVAILABLE;
+  }
+  const origin = trustedOrigin(sender);
+  const hostMessage = origin ? toHostMessage(message, origin) : null;
+  if (!hostMessage) return UNAVAILABLE;
+  if (!(await isEveryday())) return native(hostMessage);
+  // The user's own tabs are none of our business.
+  if (!(await ours(sender.tab, origin))) {
+    return hostMessage.type === 'current' ? { ok: true, request: null } : UNAVAILABLE;
+  }
+  const reply = await native(hostMessage);
+  if (reply.ok && hostMessage.type === 'capture') await finish(sender.tab.id, CLOSE_DELAY);
+  if (reply.ok && hostMessage.type === 'cancel') await finish(sender.tab.id, 0);
+  return reply;
+}
+
+// --- The Chrome that the user browses with ----------------------------------
+
+// Never changes for a Chrome profile, so one answer is enough.
+async function isEveryday() {
+  const { everyday } = await chrome.storage.local.get('everyday');
+  return everyday ?? (await hello()).everyday ?? false;
+}
+
+async function hello() {
+  const reply = await native({ type: 'hello' });
+  if (reply.ok) await chrome.storage.local.set({ everyday: reply.everyday });
+  return reply;
+}
+
+const openRequest = async () => (await chrome.storage.session.get('open')).open;
+
+async function claim(tab) {
+  const state = await hello();
+  if (!state.ok) return state;
+  if (!state.waiting) return { ok: true, idle: true };
+  const reply = await native({ type: 'claim' });
+  if (!reply.ok) return reply;
+  await chrome.storage.session.set({ open: { id: reply.request_id, first: tab, tabs: [tab], origins: [] } });
+  await chrome.tabs.update(tab, { url: reply.url });
+  return { ok: true, wait: true };
+}
+
+// Pages may ask at the same time. One after the other, or notes get lost.
+let turn = Promise.resolve();
+const ours = (tab, origin) => (turn = turn.then(() => belongs(tab, origin), () => belongs(tab, origin)));
+
+// The tab that Keyferry opened, and tabs opened from there.
+async function belongs(tab, origin) {
+  const open = await openRequest();
+  if (!open || !tab) return false;
+  const known = open.tabs.includes(tab.id);
+  if (!known && !open.tabs.includes(tab.openerTabId)) return false;
+  if (!known || !open.origins.includes(origin)) {
+    open.tabs = [...new Set([...open.tabs, tab.id])];
+    open.origins = [...new Set([...open.origins, origin])];
+    await chrome.storage.session.set({ open });
+  }
+  return true;
+}
+
+// The page may still show the key, so it does not stay open.
+async function finish(tab, delay) {
+  const open = await openRequest();
+  await chrome.storage.session.remove('open');
+  const tabs = new Set([tab, open?.first].filter(Boolean));
+  setTimeout(() => { for (const id of tabs) chrome.tabs.remove(id).catch(() => {}); }, delay);
+}
+
+chrome.tabs.onRemoved.addListener(async (tab) => {
+  const open = await openRequest();
+  if (!open?.tabs.includes(tab)) return;
+  open.tabs = open.tabs.filter((id) => id !== tab);
+  if (open.tabs.length) {
+    await chrome.storage.session.set({ open });
+  } else {
+    await chrome.storage.session.remove('open');
+    await native({ type: 'cancel', request_id: open.id });
+  }
+});
+
+function originOf(url) {
+  try {
+    return new URL(url.replace(/^blob:/, '')).origin;
+  } catch {
+    return null;
+  }
+}
+
+// Some services hand out a key only as a file. In its own Chrome, Keyferry looks
+// after downloads itself.
+chrome.downloads.onChanged.addListener(async ({ id, state }) => {
+  if (state?.current !== 'complete') return;
+  const open = await openRequest();
+  if (!open) return;
+  const [item] = await chrome.downloads.search({ id });
+  const origin = [item?.referrer, item?.url, item?.finalUrl]
+    .map((url) => originOf(url ?? ''))
+    .find((from) => open.origins.includes(from));
+  if (!origin) return;
+  const reply = await native({ type: 'file', request_id: open.id, origin, path: item.filename });
+  if (!reply.ok) return;
+  await finish(open.first, CLOSE_DELAY);
+  await chrome.downloads.erase({ id });
+});
+
+// Tells Keyferry that this Chrome can take requests.
+chrome.runtime.onStartup.addListener(hello);
+chrome.runtime.onInstalled.addListener(hello);

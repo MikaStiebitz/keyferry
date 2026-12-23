@@ -73,7 +73,8 @@ struct Activity: Decodable, Identifiable, Hashable {
 }
 
 enum Request: Encodable, Sendable {
-    case status, list, listApprovals
+    case status, list, listApprovals, browser
+    case setBrowser(everyday: Bool)
     case history(limit: Int)
     case detect(value: String)
     case add(name: String, value: String, expiresOn: Date?, note: String, project: String,
@@ -86,7 +87,7 @@ enum Request: Encodable, Sendable {
     case forgetApproval(key: String)
 
     private enum Key: String, CodingKey {
-        case type, limit, value, name, note, key, project, environment
+        case type, limit, value, name, note, key, project, environment, everyday
         case expiresOn = "expires_on"
     }
 
@@ -96,6 +97,10 @@ enum Request: Encodable, Sendable {
         case .status: try box.encode("Status", forKey: .type)
         case .list: try box.encode("List", forKey: .type)
         case .listApprovals: try box.encode("ListApprovals", forKey: .type)
+        case .browser: try box.encode("Browser", forKey: .type)
+        case .setBrowser(let everyday):
+            try box.encode("SetBrowser", forKey: .type)
+            try box.encode(everyday, forKey: .everyday)
         case .history(let limit):
             try box.encode("History", forKey: .type)
             try box.encode(limit, forKey: .limit)
@@ -306,6 +311,9 @@ final class VaultModel {
             failure = error.localizedDescription
         }
     }
+
+    func browser() async throws -> BrowserChoice { try await ask(.browser) }
+    func useEverydayChrome(_ on: Bool) async throws -> BrowserChoice { try await ask(.setBrowser(everyday: on)) }
 
     func startDaemon() async {
         phase = .loading

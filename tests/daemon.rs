@@ -265,7 +265,7 @@ fn empty_list_and_capture_parent_check() {
             response["error"]
                 .as_str()
                 .unwrap()
-                .contains("Chrome that Keyferry started")
+                .contains("Chrome that Keyferry opened")
         );
     }
 }

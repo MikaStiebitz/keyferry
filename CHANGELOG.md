@@ -2,6 +2,10 @@
 
 The app shows the lines of every newer version before you update.
 
+## 0.1.6
+
+- Keyferry can use your **everyday Chrome**, where you are already signed in. Turn it on in the settings under “Browser” and add the extension once. Keyferry works only in the tab it opens, and copies no cookies.
+
 ## 0.1.5
 
 - Installing and updating wait while macOS asks for your password, instead of saying that the daemon does not answer. The app tells you why macOS asks.

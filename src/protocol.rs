@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Read, Write},
     os::{fd::AsRawFd, unix::net::UnixStream},
+    path::Path,
     time::{Duration, Instant},
 };
 
@@ -12,6 +13,7 @@ use time::OffsetDateTime;
 use zeroize::Zeroizing;
 
 use crate::{
+    everyday,
     github::TokenRequest,
     process,
     secret::SecretValue,
@@ -69,6 +71,17 @@ pub enum Request {
         request_id: String,
         origin: String,
         value: SecretValue,
+        /// Name of the downloaded file that the value comes from.
+        file: Option<String>,
+    },
+    /// The extension introduces itself.
+    Hello,
+    /// The everyday Chrome asks for the page to open.
+    Claim,
+    /// Which Chrome requests open in.
+    Browser,
+    SetBrowser {
+        everyday: bool,
     },
     /// Apple's issuer ID. Commands need it next to the key, and it is no secret.
     CaptureIssuer {
@@ -214,6 +227,22 @@ pub enum Response<'a> {
     CaptureStatus {
         status: CaptureStatus,
         message: &'static str,
+    },
+    Hello {
+        everyday: bool,
+        /// A request waits for the everyday Chrome.
+        waiting: bool,
+    },
+    Claimed {
+        request_id: &'a str,
+        url: &'a str,
+    },
+    Browser {
+        everyday: everyday::State,
+        /// The folder of the extension, for adding it by hand.
+        extension: &'a Path,
+        /// Opening it in Chrome makes the extension say hello.
+        page: String,
     },
     CurrentCapture(Option<CaptureInfo<'a>>),
 }

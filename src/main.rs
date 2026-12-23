@@ -7,6 +7,7 @@ mod clipboard;
 mod daemon;
 mod date;
 mod detect;
+mod everyday;
 mod github;
 mod keychain;
 mod manager;

@@ -1,19 +1,27 @@
 //! Started by Chrome for each message of the extension. Values go in only.
 
-use std::io::{self, Read, Write};
+use std::{
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use anyhow::{Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use crate::{client, secret::SecretValue};
+use crate::{client, secret::SecretValue, web};
 
+const HOST: &str = "dev.keyferry.host";
 /// Follows from the public key in extension/manifest.json.
 pub const EXTENSION_ID: &str = "bdpokkcdldmddbdnjjikepnhbclcfinl";
 pub const ORIGIN_SCHEME: &str = "chrome-extension://";
 /// A value of 64 KiB, with room for JSON escapes.
 const MESSAGE_LIMIT: usize = 256 * 1024;
+/// Older files are not the download that the request is about.
+const FRESH: Duration = Duration::from_secs(120);
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -34,6 +42,14 @@ enum Message {
     Cancel {
         request_id: String,
     },
+    Hello,
+    Claim,
+    /// A finished download in the everyday Chrome.
+    File {
+        request_id: String,
+        origin: String,
+        path: PathBuf,
+    },
 }
 
 #[derive(Serialize)]
@@ -42,10 +58,27 @@ struct Capture<'a> {
     request_id: &'a str,
     origin: &'a str,
     value: &'a str,
+    file: Option<&'a str>,
 }
 
 pub fn origin() -> String {
     format!("{ORIGIN_SCHEME}{EXTENSION_ID}/")
+}
+
+/// Where a Chrome with this data folder looks for the programs it may start.
+pub fn manifest(chrome: &Path) -> PathBuf {
+    chrome.join(format!("NativeMessagingHosts/{HOST}.json"))
+}
+
+pub fn allow(manifest: &Path, binary: &Path) -> Result<()> {
+    let content = serde_json::to_vec_pretty(&json!({
+        "name": HOST,
+        "description": "Keyferry",
+        "path": binary,
+        "type": "stdio",
+        "allowed_origins": [origin()],
+    }))?;
+    crate::setup::write(manifest, &content, 0o600)
 }
 
 pub fn serve(caller: &str) -> Result<()> {
@@ -97,20 +130,54 @@ fn forward(message: Message) -> Result<Value> {
             origin,
             value,
         } => {
-            let mut payload = Zeroizing::new(Vec::with_capacity(1024));
-            serde_json::to_writer(
-                &mut *payload,
-                &Capture {
-                    r#type: "Capture",
-                    request_id: &request_id,
-                    origin: &origin,
-                    value: value.expose(),
-                },
-            )?;
-            client::parse(&client::exchange(&payload)?)?;
+            capture(&request_id, &origin, &value, None)?;
+            Ok(json!({"ok": true}))
+        }
+        Message::Hello => {
+            let mut reply = client::request(json!({"type": "Hello"}))?;
+            reply["ok"] = true.into();
+            Ok(reply)
+        }
+        Message::Claim => {
+            let mut reply = client::request(json!({"type": "Claim"}))?;
+            reply["ok"] = true.into();
+            Ok(reply)
+        }
+        Message::File {
+            request_id,
+            origin,
+            path,
+        } => {
+            // Chrome may read the Downloads folder, and so may we as its child.
+            // The daemon would have to ask the user first.
+            let fresh = path
+                .symlink_metadata()
+                .and_then(|found| found.modified())
+                .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < FRESH));
+            ensure!(path.is_absolute() && fresh, "Not a new download");
+            let value = web::key_file(&path).ok_or_else(|| anyhow!("Not a key file"))?;
+            let name = path.file_name().and_then(|name| name.to_str());
+            capture(&request_id, &origin, &value, name)?;
+            fs::remove_file(&path)?;
             Ok(json!({"ok": true}))
         }
     }
+}
+
+fn capture(request_id: &str, origin: &str, value: &SecretValue, file: Option<&str>) -> Result<()> {
+    let mut payload = Zeroizing::new(Vec::with_capacity(1024));
+    serde_json::to_writer(
+        &mut *payload,
+        &Capture {
+            r#type: "Capture",
+            request_id,
+            origin,
+            value: value.expose(),
+            file,
+        },
+    )?;
+    client::parse(&client::exchange(&payload)?)?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -87,17 +87,21 @@ impl Paths {
         })
     }
 
+    /// The home folder of the user, or a folder of its own in tests.
+    pub fn home(&self) -> Result<PathBuf> {
+        #[cfg(feature = "testing")]
+        return Ok(self.base.join("home"));
+        #[cfg(not(feature = "testing"))]
+        Ok(user()?.home)
+    }
+
     pub fn installed_binary(&self) -> PathBuf {
         self.base.join("bin/keyferry")
     }
 
     /// Never overwrites: a second file of the same name gets a number.
     pub fn move_to_downloads(&self, file: &Path) -> Result<()> {
-        #[cfg(feature = "testing")]
-        let home = self.base.join("home");
-        #[cfg(not(feature = "testing"))]
-        let home = user()?.home;
-        let folder = home.join("Downloads");
+        let folder = self.home()?.join("Downloads");
         fs::create_dir_all(&folder)?;
         let name = file.file_name().context("Invalid file name")?;
         let target = (0..1000)

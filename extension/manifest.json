@@ -1,14 +1,16 @@
 {
   "manifest_version": 3,
   "name": "Keyferry",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "minimum_chrome_version": "137",
   "description": "Hands new keys to the local Keyferry vault without an AI ever seeing them.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4anptO9Q87aVWeHqsup7HddGxclE/IWaQQmeBMs+e4U2Fsb4c2/rtoD88nQslgcZ9GGtm3YSuQOcwjM/oE+zzaSpC7A4+SCUfUqNrexDcJMZv4CnaVzQR4ahfX9t8AxsgkOAshX+SGTkiNcqM9w8strqtOCNt6C9eWQkIdIQVXq4poX0V7uLkqhwKtbv7EjVl3DPOByIiBP6Xh36g6jSkdb3G0nWDkmhBuDoxGtpIkbOM8OCfAGfEHP1pEphP/AW2+Jt3QeK+zIXd3if4HNSVPghnkEk55wH//+4V60iK2ORJGrEpV5EbawhEDnyiRcQaW2UdKq+yu4DRDIclyGmpQIDAQAB",
   "permissions": [
     "nativeMessaging",
     "clipboardRead",
-    "clipboardWrite"
+    "clipboardWrite",
+    "storage",
+    "downloads"
   ],
   "background": {
     "service_worker": "background.js"

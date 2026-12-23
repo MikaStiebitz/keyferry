@@ -33,7 +33,7 @@ One signed Rust program, `keyferry`:
 
 In addition:
 
-- a Chrome extension (Manifest V3), loaded only into Keyferry's own Chrome profile, and idle on every page unless a request is open
+- a Chrome extension (Manifest V3), loaded into Keyferry's own Chrome profile, or added by the user to their everyday Chrome, and idle on every page unless a request is open
 - a SwiftUI app with a menu bar menu
 - a skill that tells agents when and how to use Keyferry
 
@@ -41,7 +41,7 @@ In addition:
 
 1. **No message type of the daemon ever returns a secret value**, to anyone, including the app. Values only flow in (extension, app, `keyferry add`), into the environment of an approved child process and, after Touch ID, to the clipboard.
 2. The daemon only talks to processes that carry its own code signature (the audit token of the socket is checked against its own designated requirement).
-3. A token is only accepted if the parent process of the native host is exactly the Chrome that the daemon started, and a request is open.
+3. A token is only accepted if the parent process of the native host is exactly the Chrome that has the request, and a request is open. That is the Chrome that the daemon started or, if the user turned it on, the genuine Google Chrome (checked by its signature) that took the request.
 4. Error messages, logs and `Debug` output never contain values.
 5. When in doubt, refuse.
 
@@ -67,6 +67,21 @@ If the human closes the window, the request counts as cancelled.
 - **Apple:** the key ID comes from the file name, the issuer ID from the page. Neither is secret, both go into the note.
 
 A GitHub request accepts values only from `https://github.com`, whatever page is open.
+
+## The everyday Chrome
+
+Chrome does not allow remote control of the profile that people browse with, and Keyferry does not try. Copying cookies out of it is no option either: that is what malware does, and many services end such a session. So the user adds the same extension there by hand, and turns this on in the app.
+
+1. Turning it on writes the native host manifest into the folder of the everyday Chrome. Turning it off or uninstalling deletes it.
+2. The extension says hello. From then on, a request opens `open.html` of the extension with `/usr/bin/open`. That page claims the request, once, and its tab goes to the address of the request. So the extension knows its tab, and the daemon knows the process.
+3. The service worker answers only this tab and tabs opened from there. Every other page hears that no request is open, without the daemon being asked.
+4. Closing the last of these tabs, or quitting Chrome, cancels the request. After storing, only these tabs are closed.
+5. Downloads land in the user's Downloads folder. The extension passes on only the path of a finished download that came from one of the request's pages. The native host takes it if it is a key and at most two minutes old, and then deletes it.
+6. The extension runs from the folder that Keyferry installs. After an update, Chrome reads the new files the next time it starts, so an older extension must still work with a newer daemon.
+7. If nobody claims the request within 25 seconds, Keyferry's own Chrome opens, and stays in use until the extension says hello again: when Chrome starts, or with “Check Again” in the settings.
+
+What is weaker than in Keyferry's own Chrome: other extensions, and AI agents that control this browser, can read a page that shows a new key.
+
 
 ## Running a command
 

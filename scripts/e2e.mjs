@@ -128,7 +128,7 @@ async function fakeGithub(kind, tls) {
     const html = (body) => res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(body);
     const json = (value) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     if (pathname === '/keys') html(DASHBOARD);
-    else if (pathname === '/form') { state.form = JSON.parse(Buffer.concat(chunks)); res.end(); }
+    else if (pathname === '/form') { state.form = JSON.parse(Buffer.concat(chunks)); state.forms = (state.forms ?? 0) + 1; res.end(); }
     else if (pathname === '/key') json(state.key);
     else if (pathname === '/ready') { state.ready = true; res.end(); }
     else if (pathname === '/pasted') { state.pasted = req.url.endsWith('true'); res.end(); }
@@ -158,6 +158,7 @@ async function startStack(kind, tls, source) {
     ...process.env,
     KEYFERRY_HOME: base,
     KEYFERRY_TEST_APPROVAL: 'allow',
+    KEYFERRY_TEST_OPEN: path.join(base, 'open'),
     KEYFERRY_TEST_CHROME_ARGS: JSON.stringify([
       '--headless=new',
       '--ignore-certificate-errors',
@@ -212,7 +213,7 @@ async function startStack(kind, tls, source) {
     if (result.isError) throw new Error(`${name}: ${result.content?.[0]?.text}`);
     return result.structuredContent;
   };
-  return { ...github, base, env, binary, daemon, tool, logs: () => transcript + daemonLog };
+  return { ...github, base, env, binary, daemon, children, tool, logs: () => transcript + daemonLog };
 }
 
 const request = (stack, name) => stack.tool('request_github_token', {
@@ -330,9 +331,9 @@ const scenarios = {
 
 // Clicks a button of the panel like a mouse does. Scripts cannot do that, not even ours.
 async function clickPanel(stack, label, copyFirst) {
-  const [port] = fs.readFileSync(path.join(stack.base, 'chrome-profile/DevToolsActivePort'), 'utf8').split('\n');
+  const [port] = fs.readFileSync(path.join(stack.profile ?? path.join(stack.base, 'chrome-profile'), 'DevToolsActivePort'), 'utf8').split('\n');
   const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
-  const page = targets.find(({ type, url }) => type === 'page' && url.startsWith('https://'));
+  const page = targets.find(({ type, url }) => type === 'page' && url.startsWith('https://') && !url.endsWith('?mine'));
   const socket = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
   const replies = new Map();
@@ -410,9 +411,94 @@ scenarios.closed = async (stack) => {
   check('closed', 'closing the window cancels the request', ended.status === 'cancelled');
 };
 
+// The Chrome that the user browses with. The test starts one of its own, in a
+// home folder of its own, and adds the extension like the user does.
+async function everydayChrome(stack) {
+  const bridge = (request) => JSON.parse(execFileSync(stack.binary, ['raw-request'], { env: stack.env, input: JSON.stringify(request) }));
+  const profile = path.join(stack.base, 'home/Library/Application Support/Google/Chrome');
+  const opener = path.join(stack.base, 'open');
+  fs.writeFileSync(opener, `#!/bin/sh\nport=$(/usr/bin/head -1 '${profile}/DevToolsActivePort') || exit 1\nexec /usr/bin/curl -sf -o /dev/null -X PUT "http://127.0.0.1:$port/json/new?$1"\n`, { mode: 0o700 });
+  stack.profile = profile;
+  const on = bridge({ type: 'SetBrowser', everyday: true });
+  check(stack.kind, 'waits for the extension', on.everyday === 'waiting' && fs.existsSync(path.join(on.extension, 'manifest.json')));
+
+  const chrome = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
+    `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--remote-debugging-pipe',
+    '--enable-unsafe-extension-debugging', ...JSON.parse(stack.env.KEYFERRY_TEST_CHROME_ARGS), 'about:blank',
+  ], { env: stack.env, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+  stack.children.push(chrome);
+  const waiting = new Map();
+  let buffer = '';
+  let next = 0;
+  chrome.stdio[4].on('data', (data) => {
+    buffer += data;
+    for (let end = buffer.indexOf('\0'); end >= 0; end = buffer.indexOf('\0')) {
+      const message = JSON.parse(buffer.slice(0, end));
+      buffer = buffer.slice(end + 1);
+      waiting.get(message.id)?.(message);
+    }
+  });
+  const call = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++next;
+    waiting.set(id, ({ result, error }) => (error ? reject(new Error(`${method}: ${error.message}`)) : resolve(result)));
+    chrome.stdio[3].write(`${JSON.stringify({ id, method, params })}\0`);
+  });
+  const downloads = path.join(stack.base, 'home/Downloads');
+  fs.mkdirSync(downloads, { recursive: true });
+  await call('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads });
+  await call('Extensions.loadUnpacked', { path: fs.realpathSync(on.extension) });
+  await until('extension says hello', () => bridge({ type: 'Browser' }).everyday === 'ready');
+  const pages = async () => (await call('Target.getTargets')).targetInfos.filter(({ type }) => type === 'page');
+  return { chrome, call, pages, downloads, bridge };
+}
+
+scenarios.everyday = async (stack) => {
+  const kind = 'everyday';
+  const { chrome, call, pages, bridge } = await everydayChrome(stack);
+  // A page of the user, on the very website that the request is about.
+  await call('Target.createTarget', { url: `https://${SHOP}/keys?mine` });
+  const value = `sk_${'test'}_${alnum(40)}`;
+  await website(kind, stack, { key: { show: `Your key: ${value}` }, value, click: 'Save' });
+  check(kind, 'only one page was filled in', stack.state.forms === 1);
+  check(kind, 'Keyferry started no Chrome of its own', !fs.existsSync(path.join(stack.base, 'chrome-profile/DevToolsActivePort')));
+  await until('page closed', async () => (await pages()).length === 2);
+  check(kind, 'only the page of the request is closed', (await pages()).some(({ url }) => url.endsWith('?mine')) && chrome.exitCode === null);
+
+  const second = await stack.tool('request_secret', { name: 'second', url: `https://${SHOP}/keys`, project: 'Shop' });
+  const tab = await until('page of the second request', async () => (await pages()).find(({ url }) => url.endsWith('/keys')));
+  await call('Target.closeTarget', { targetId: tab.targetId });
+  check(kind, 'closing the page cancels the request', (await waitFor(stack, second.request_id)).request.status === 'cancelled');
+
+  await call('Browser.close').catch(() => {});
+  await until('Chrome ends', () => chrome.exitCode !== null || chrome.signalCode !== null);
+  fs.writeFileSync(path.join(stack.base, 'open'), '#!/bin/sh\nexit 0\n');
+  stack.state.ready = false;
+  const third = await stack.tool('request_secret', { name: 'third', url: `https://${SHOP}/keys`, project: 'Shop', fill: { 'Token name': 'third' } });
+  await until('own Chrome', () => fs.existsSync(path.join(stack.base, 'chrome-profile/DevToolsActivePort')), 20_000);
+  check(kind, 'without the extension Keyferry uses its own Chrome', bridge({ type: 'Browser' }).everyday === 'waiting');
+  await until('page in the own Chrome', () => stack.state.ready, 20_000);
+  bridge({ type: 'CancelRequest', request_id: third.request_id });
+  check(kind, 'turning it off removes the permission', bridge({ type: 'SetBrowser', everyday: false }).everyday === 'off'
+    && !fs.existsSync(path.join(stack.profile, 'NativeMessagingHosts/dev.keyferry.host.json')));
+};
+scenarios.everydayfile = async (stack) => {
+  const kind = 'everydayfile';
+  const { downloads } = await everydayChrome(stack);
+  const own = path.join(downloads, 'mine.pem');
+  const pem = () => `-----BEGIN ${'PRIVATE'} KEY-----\n${alnum(64)}\n${alnum(64)}\n-----END ${'PRIVATE'} KEY-----\n`;
+  fs.writeFileSync(own, pem());
+  const value = pem();
+  const secret = await website(kind, stack, { host: APPLE, key: { file: true }, file: { name: 'AuthKey_ABC123DEF4.p8', data: value }, value });
+  check(kind, 'Apple key keeps its IDs', secret.provider === 'apple' && secret.note === `Deploy · Key ID: ABC123DEF4 · Issuer ID: ${ISSUER}`);
+  check(kind, 'Keyferry started no Chrome of its own', !fs.existsSync(path.join(stack.base, 'chrome-profile/DevToolsActivePort')));
+  await until('file deleted', () => fs.readdirSync(downloads).length === 1);
+  check(kind, 'only the downloaded key is gone', fs.existsSync(own));
+};
+
 async function runScenario(name, tls, source) {
   try {
     const stack = await startStack(name, tls, source);
+    stack.kind = name;
     await scenarios[name](stack);
     findLeaks(stack, name);
     if (name === 'turbo') {

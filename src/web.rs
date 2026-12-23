@@ -1,16 +1,18 @@
 //! A key from the website of any service. The page can be anything, so nothing
 //! on it ever goes back to the agent, and the human picks what is stored.
 
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{collections::BTreeMap, fs, path::Path, sync::LazyLock};
 
 use anyhow::{Result, anyhow, ensure};
 use regex::Regex;
 use serde::Deserialize;
 use url::Url;
+use zeroize::Zeroizing;
 
 use crate::{
     date, detect,
     github::{clean_project, valid_name, valid_note},
+    secret::SecretValue,
     vault::Environment,
 };
 
@@ -133,6 +135,20 @@ pub fn valid_issuer(text: &str) -> bool {
 /// Whether a downloaded file is a key. Anything else belongs to the user.
 pub fn is_key_file(text: &str) -> bool {
     text.contains("PRIVATE KEY-----") || detect::identify(text).is_some()
+}
+
+/// The largest value the vault takes.
+pub const VALUE_MAX: usize = 64 * 1024;
+
+/// The content of a small text file, if it is a key.
+pub fn key_file(path: &Path) -> Option<SecretValue> {
+    let found = path.symlink_metadata().ok()?;
+    if !found.is_file() || found.len() > VALUE_MAX as u64 {
+        return None;
+    }
+    let bytes = Zeroizing::new(fs::read(path).ok()?);
+    let text = std::str::from_utf8(&bytes).ok()?;
+    is_key_file(text).then(|| SecretValue::new(Zeroizing::new(text.to_owned())))
 }
 
 #[cfg(test)]

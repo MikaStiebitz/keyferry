@@ -46,45 +46,58 @@ struct SettingsView: View {
     @Environment(\.accessibilityReduceTransparency) private var opaque
 
     var body: some View {
-        Form {
-            Section("Appearance") { appearance }
-            Section {
-                Toggle(isOn: Binding(get: { lockable }, set: { on in Task { await lock.set(on) } })) {
-                    Text("Lock the app")
-                    Text("Opens with Touch ID or your Mac password.")
-                }
-                .disabled(lock.asking)
-                if lockable {
-                    Picker("Lock after", selection: $delay) {
-                        Text("1 minute").tag(1)
-                        Text("5 minutes").tag(5)
-                        Text("15 minutes").tag(15)
-                        Text("1 hour").tag(60)
-                    }
-                }
-            } header: {
-                Text("Security")
-            } footer: {
-                Text("Copying and new commands always ask for Touch ID, even without this lock.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            Section("Updates") {
-                Toggle(isOn: $updates) {
-                    Text("Tell me about new versions")
-                    Text("Asks GitHub once a day. Installs only when you click.")
-                }
-                LabeledContent {
-                    Button("Check Now") { Task { await updater.check() } }.disabled(updater.checking)
-                } label: {
-                    Text(updater.release.map { "Keyferry \($0.version) is available. See the main window." }
-                        ?? updater.note ?? "Version \(Installer.version(of: .main) ?? "unknown")")
+        TabView {
+            Tab("General", systemImage: "gearshape") {
+                page {
+                    Section("Appearance") { appearance }
+                    Section("Updates") { updating }
                 }
             }
+            Tab("Browser", systemImage: "globe") { page { BrowserSettings() } }
+            Tab("Security", systemImage: "lock") { page { security } }
         }
-        .formStyle(.grouped)
-        .scrollDisabled(true)
-        .frame(width: 480)
-        .fixedSize()
+        .frame(width: 500)
+    }
+
+    private func page(@ViewBuilder _ content: () -> some View) -> some View {
+        Form(content: content)
+            .formStyle(.grouped)
+            .scrollDisabled(true)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var security: some View {
+        Section {
+            Toggle(isOn: Binding(get: { lockable }, set: { on in Task { await lock.set(on) } })) {
+                Text("Lock the app")
+                Text("Opens with Touch ID or your Mac password.")
+            }
+            .disabled(lock.asking)
+            if lockable {
+                Picker("Lock after", selection: $delay) {
+                    Text("1 minute").tag(1)
+                    Text("5 minutes").tag(5)
+                    Text("15 minutes").tag(15)
+                    Text("1 hour").tag(60)
+                }
+            }
+        } footer: {
+            Text("Copying and new commands always ask for Touch ID, even without this lock.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var updating: some View {
+        Toggle(isOn: $updates) {
+            Text("Tell me about new versions")
+            Text("Asks GitHub once a day. Installs only when you click.")
+        }
+        LabeledContent {
+            Button("Check Now") { Task { await updater.check() } }.disabled(updater.checking)
+        } label: {
+            Text(updater.release.map { "Keyferry \($0.version) is available. See the main window." }
+                ?? updater.note ?? "Version \(Installer.version(of: .main) ?? "unknown")")
+        }
     }
 
     @ViewBuilder private var appearance: some View {

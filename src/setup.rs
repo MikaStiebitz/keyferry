@@ -20,14 +20,15 @@ use serde_json::json;
 
 use crate::{
     approval::{ApprovalResult, make_approver, quote},
-    chrome, client, keychain,
-    native_host::{EXTENSION_ID, origin},
+    chrome, client,
+    everyday::Everyday,
+    keychain,
+    native_host::{self, EXTENSION_ID},
     paths::Paths,
     peer,
 };
 
 const LABEL: &str = "dev.keyferry.daemon";
-const HOST: &str = "dev.keyferry.host";
 
 /// Everything outside the base directory.
 struct Home {
@@ -77,9 +78,7 @@ impl Home {
 }
 
 fn host_manifest(paths: &Paths) -> PathBuf {
-    paths
-        .chrome_profile
-        .join(format!("NativeMessagingHosts/{HOST}.json"))
+    native_host::manifest(&paths.chrome_profile)
 }
 
 fn private_dir(path: &Path) -> Result<()> {
@@ -91,7 +90,7 @@ fn private_dir(path: &Path) -> Result<()> {
 }
 
 /// Replaces a file in one step. A running program keeps its old copy.
-fn write(path: &Path, content: &[u8], mode: u32) -> Result<()> {
+pub fn write(path: &Path, content: &[u8], mode: u32) -> Result<()> {
     let folder = path.parent().ok_or_else(|| anyhow!("Invalid path"))?;
     private_dir(folder)?;
     let temporary = folder.join(format!(".keyferry-{}", keychain::random_id()?));
@@ -397,17 +396,7 @@ pub fn setup(arguments: &[&str]) -> Result<()> {
         )?;
     }
     private_dir(&paths.chrome_profile)?;
-    write(
-        &host_manifest(&paths),
-        &serde_json::to_vec_pretty(&json!({
-            "name": HOST,
-            "description": "Keyferry",
-            "path": binary,
-            "type": "stdio",
-            "allowed_origins": [origin()],
-        }))?,
-        0o600,
-    )?;
+    native_host::allow(&host_manifest(&paths), &binary)?;
     let app = app_around(&options.from)?;
     if let Some(app) = &app {
         // Dragged into the right folder, it is already where it belongs.
@@ -609,6 +598,7 @@ pub fn uninstall(arguments: &[&str]) -> Result<()> {
     }
     remove(&home.claude_rule)?;
     set_section(&home.codex_rules, None)?;
+    Everyday::new(&paths)?.turn_off()?;
     if home
         .link
         .read_link()

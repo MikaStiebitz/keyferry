@@ -7,7 +7,8 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use core_foundation::{
-    base::TCFType, data::CFData, dictionary::CFDictionary, string::CFString, url::CFURL,
+    base::TCFType, data::CFData, dictionary::CFDictionary, number::CFNumber, string::CFString,
+    url::CFURL,
 };
 use core_foundation_sys::base::CFRelease;
 use security_framework_sys::code_signing::*;
@@ -113,13 +114,38 @@ pub fn parent_pid(pid: libc::pid_t) -> Result<libc::pid_t> {
     Ok(unsafe { info.assume_init() }.pbi_ppid as libc::pid_t)
 }
 
+const CHROME: &str = r#"anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV" and identifier "com.google.Chrome""#;
+
 pub fn verify_chrome(path: &Path) -> Result<()> {
-    verify(
-        path,
-        true,
-        r#"anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV" and identifier "com.google.Chrome""#,
-    )
-    .context("The code signature of Chrome was rejected")
+    verify(path, true, CHROME).context("The code signature of Chrome was rejected")
+}
+
+/// Whether this running program is Google Chrome.
+pub fn is_chrome(pid: libc::pid_t) -> bool {
+    let check = || -> Result<()> {
+        let name = unsafe { CFString::wrap_under_get_rule(kSecGuestAttributePid) };
+        let attributes = CFDictionary::from_CFType_pairs(&[(name, CFNumber::from(pid))]);
+        let guest = Owned::create(|out| unsafe {
+            SecCodeCopyGuestWithAttributes(
+                ptr::null_mut(),
+                attributes.as_concrete_TypeRef(),
+                0,
+                out,
+            )
+        })?;
+        let requirement = requirement(CHROME)?;
+        let status = unsafe { SecCodeCheckValidity(guest.0, 0, requirement.0) };
+        ensure!(status == 0, "The signature does not match ({status})");
+        Ok(())
+    };
+    check().is_ok()
+}
+
+fn requirement(text: &str) -> Result<Owned<OpaqueSecRequirementRef>> {
+    let text = CFString::new(text);
+    Owned::create(|out| unsafe {
+        SecRequirementCreateWithString(text.as_concrete_TypeRef(), 0, out)
+    })
 }
 
 /// Checks that a program carries the signature of the given developer.
@@ -129,10 +155,7 @@ pub fn verify(path: &Path, bundle: bool, requirement: &str) -> Result<()> {
     let code = Owned::create(|out| unsafe {
         SecStaticCodeCreateWithPath(url.as_concrete_TypeRef(), 0, out)
     })?;
-    let text = CFString::new(requirement);
-    let requirement = Owned::create(|out| unsafe {
-        SecRequirementCreateWithString(text.as_concrete_TypeRef(), 0, out)
-    })?;
+    let requirement = self::requirement(requirement)?;
     // Hashing every resource and nested framework takes about twelve seconds.
     // The signed main executable is what we start and what the kernel checks.
     let status =

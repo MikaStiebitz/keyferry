@@ -28,12 +28,13 @@ use crate::{
     chrome::Chrome,
     clipboard::{self, Clipboard},
     date, detect,
+    everyday::{self, Everyday},
     github::{TokenRequest, clean_project, valid_name, valid_note, valid_value},
     keychain::{load_or_create, random_id},
     manager,
     memory::{self, MemoryDrive},
     paths::Paths,
-    peer::{PeerAuthenticator, parent_pid},
+    peer::{PeerAuthenticator, is_chrome, parent_pid},
     process,
     protocol::{self, CaptureInfo, CaptureStatus, Request, Response, RunRequest},
     redact::Redactor,
@@ -44,11 +45,12 @@ use crate::{
 };
 
 const REQUEST_LIFETIME: Duration = Duration::from_secs(15 * 60);
+/// Enough for a cold start of Chrome with many tabs.
+const CLAIM_TIMEOUT: Duration = Duration::from_secs(if cfg!(feature = "testing") { 4 } else { 25 });
 const CLOSE_DELAY: Duration = Duration::from_secs(6);
 const CONNECTION_LIMIT: usize = 32;
 /// Shorter values would turn up in harmless output and could not be redacted.
 const VALUE_MIN: usize = 8;
-const VALUE_MAX: usize = 64 * 1024;
 
 struct OpenRequest {
     id: String,
@@ -89,6 +91,25 @@ struct CaptureState {
     open: Option<OpenRequest>,
     completed: HashMap<String, CaptureStatus>,
     close_at: Option<Instant>,
+    /// Set while the open request belongs to the everyday Chrome.
+    tab: Option<Tab>,
+}
+
+struct Tab {
+    url: Url,
+    opened: Instant,
+    /// The Chrome that took the request. Nobody else may answer it.
+    chrome: Option<libc::pid_t>,
+}
+
+impl CaptureState {
+    /// Nobody took the request: the extension is gone, or Chrome shows a
+    /// profile without it.
+    fn unclaimed(&self) -> bool {
+        self.tab
+            .as_ref()
+            .is_some_and(|tab| tab.chrome.is_none() && tab.opened.elapsed() > CLAIM_TIMEOUT)
+    }
 }
 
 struct Daemon {
@@ -100,6 +121,7 @@ struct Daemon {
     running: RwLock<()>,
     audit: Audit,
     capture: Mutex<CaptureState>,
+    everyday: Everyday,
     clipboard: Mutex<Clipboard>,
     changed: Condvar,
     connections: AtomicUsize,
@@ -136,6 +158,7 @@ pub fn serve(paths: Paths) -> Result<()> {
         running: RwLock::new(()),
         audit,
         capture: Mutex::new(CaptureState::default()),
+        everyday: Everyday::new(&paths)?,
         clipboard: Mutex::new(Clipboard::default()),
         changed: Condvar::new(),
         connections: AtomicUsize::new(0),
@@ -174,6 +197,10 @@ impl Daemon {
             if let Ok(mut capture) = self.capture.try_lock() {
                 let _ = self.refresh(&mut capture);
                 busy = capture.chrome.running();
+                if capture.unclaimed() {
+                    let daemon = Arc::clone(self);
+                    let _ = thread::Builder::new().spawn(move || daemon.use_own_chrome());
+                }
             }
             if let Ok(mut clipboard) = self.clipboard.try_lock() {
                 clipboard.expire(false);
@@ -205,7 +232,23 @@ impl Daemon {
         Ok(())
     }
 
+    fn use_own_chrome(&self) {
+        let mut state = self.capture.lock().unwrap();
+        if !state.unclaimed() {
+            return;
+        }
+        self.everyday.lost();
+        if let Some(tab) = state.tab.take()
+            && state.open.is_some()
+            && let Err(error) = state.chrome.open(&self.paths, &tab.url)
+        {
+            eprintln!("keyferry: {error}");
+            self.finish_capture(&mut state, CaptureStatus::Cancelled);
+        }
+    }
+
     fn finish_capture(&self, state: &mut CaptureState, status: CaptureStatus) {
+        state.tab = None;
         if let Some(open) = state.open.take() {
             state.completed.insert(open.id, status);
             self.changed.notify_all();
@@ -231,6 +274,10 @@ impl Daemon {
             if Instant::now() >= open.expires {
                 self.finish_capture(state, CaptureStatus::Expired);
                 state.chrome.close();
+            } else if let Some(tab) = &state.tab {
+                if tab.chrome.is_some_and(|pid| !process::exists(pid)) {
+                    self.finish_capture(state, CaptureStatus::Cancelled);
+                }
             } else {
                 match state.chrome.live_pid() {
                     Ok(Some(_)) => {
@@ -282,10 +329,24 @@ impl Daemon {
         }
         let id = random_id()?;
         self.audit.named(Event::Requested, wanted.name())?;
-        if let Err(error) = state.chrome.open(&self.paths, url) {
+        let mut everyday = self.everyday.state() == everyday::State::Ready;
+        if everyday {
+            // Two Chromes at once, and macOS may ask the wrong one.
+            state.chrome.close();
+            if let Err(error) = self.everyday.open() {
+                eprintln!("keyferry: {error}");
+                everyday = false;
+            }
+        }
+        if !everyday && let Err(error) = state.chrome.open(&self.paths, url) {
             self.audit.log_named(Event::Cancelled, wanted.name());
             return Err(error);
         }
+        state.tab = everyday.then(|| Tab {
+            url: url.clone(),
+            opened: Instant::now(),
+            chrome: None,
+        });
         let expires_at = OffsetDateTime::now_utc() + REQUEST_LIFETIME;
         state.close_at = None;
         state.open = Some(OpenRequest {
@@ -340,13 +401,73 @@ impl Daemon {
         pid: libc::pid_t,
     ) -> Result<()> {
         let parent = parent_pid(pid).ok();
+        let chrome = match &state.tab {
+            Some(tab) => tab.chrome,
+            None => state.chrome.live_pid()?,
+        };
         ensure!(
-            parent.is_some()
-                && state.chrome.live_pid()? == parent
-                && self.auth.check(stream)? == pid,
-            "Keys are only accepted from the Chrome that Keyferry started"
+            parent.is_some() && chrome == parent && self.auth.check(stream)? == pid,
+            "Keys are only accepted from the Chrome that Keyferry opened"
         );
         Ok(())
+    }
+
+    /// The process of the everyday Chrome that this message comes from.
+    fn everyday_peer(&self, stream: &UnixStream, pid: libc::pid_t) -> Result<libc::pid_t> {
+        let parent = parent_pid(pid)?;
+        ensure!(
+            self.everyday.state() != everyday::State::Off
+                && self.auth.check(stream)? == pid
+                && is_chrome(parent),
+            "This Chrome may not talk to Keyferry"
+        );
+        Ok(parent)
+    }
+
+    fn hello(&self, stream: &UnixStream, pid: libc::pid_t) -> Result<Vec<u8>> {
+        let mut state = self.capture.lock().unwrap();
+        let own = state.chrome.live_pid()?;
+        let everyday = own.is_none() || parent_pid(pid).ok() != own;
+        if everyday {
+            self.everyday_peer(stream, pid)?;
+            self.everyday.found();
+        }
+        Ok(protocol::encode_response(&Response::Hello {
+            everyday,
+            waiting: everyday && state.tab.as_ref().is_some_and(|tab| tab.chrome.is_none()),
+        }))
+    }
+
+    fn claim(&self, stream: &UnixStream, pid: libc::pid_t) -> Result<Vec<u8>> {
+        let mut state = self.capture.lock().unwrap();
+        let chrome = self.everyday_peer(stream, pid)?;
+        let state = &mut *state;
+        let (Some(open), Some(tab)) = (&state.open, &mut state.tab) else {
+            return Err(anyhow!("No request is open"));
+        };
+        ensure!(tab.chrome.is_none(), "The request is open in another tab");
+        tab.chrome = Some(chrome);
+        Ok(protocol::encode_response(&Response::Claimed {
+            request_id: &open.id,
+            url: tab.url.as_str(),
+        }))
+    }
+
+    fn browser(&self) -> Vec<u8> {
+        protocol::encode_response(&Response::Browser {
+            everyday: self.everyday.state(),
+            extension: &self.paths.extension,
+            page: everyday::page(),
+        })
+    }
+
+    fn set_browser(&self, everyday: bool) -> Result<Vec<u8>> {
+        if everyday {
+            self.everyday.turn_on(&self.paths.installed_binary())?;
+        } else {
+            self.everyday.turn_off()?;
+        }
+        Ok(self.browser())
     }
 
     fn current_capture(
@@ -389,6 +510,7 @@ impl Daemon {
         id: &str,
         origin: &str,
         value: SecretValue,
+        file: Option<&str>,
     ) -> Result<Vec<u8>> {
         let mut state = self.capture.lock().unwrap();
         self.refresh(&mut state)?;
@@ -400,7 +522,7 @@ impl Daemon {
                 .is_some_and(|open| open.id == id && open.wanted.concerns(origin)),
             "The request is not open"
         );
-        self.store_captured(&mut state, value, None)?;
+        self.store_captured(&mut state, value, file)?;
         Ok(status_response(CaptureStatus::Stored))
     }
 
@@ -509,7 +631,7 @@ impl Daemon {
             }
             let wanted = matches!(&state.open, Some(open) if matches!(open.wanted, Wanted::Web(_)));
             let stored = wanted
-                && key_file(&path)
+                && web::key_file(&path)
                     .is_some_and(|value| self.store_captured(state, value, Some(&name)).is_ok());
             if stored {
                 let _ = fs::remove_file(&path);
@@ -883,7 +1005,12 @@ impl Daemon {
                 request_id,
                 origin,
                 value,
-            } => self.receive(stream, pid, &request_id, &origin, value),
+                file,
+            } => self.receive(stream, pid, &request_id, &origin, value, file.as_deref()),
+            Request::Hello => self.hello(stream, pid),
+            Request::Claim => self.claim(stream, pid),
+            Request::Browser => Ok(self.browser()),
+            Request::SetBrowser { everyday } => self.set_browser(everyday),
             Request::CaptureIssuer {
                 request_id,
                 origin,
@@ -968,7 +1095,7 @@ impl Connection {
 fn checked(value: SecretValue) -> Result<(SecretValue, &'static str)> {
     let text = value.expose().trim();
     ensure!(
-        (VALUE_MIN..=VALUE_MAX).contains(&text.len()),
+        (VALUE_MIN..=web::VALUE_MAX).contains(&text.len()),
         "The value must be between {VALUE_MIN} characters and 64 KiB long"
     );
     ensure!(
@@ -983,17 +1110,6 @@ fn checked(value: SecretValue) -> Result<(SecretValue, &'static str)> {
         clean.push('\n');
     }
     Ok((SecretValue::new(clean), provider))
-}
-
-/// The content of a small text file, if it is a key.
-fn key_file(path: &Path) -> Option<SecretValue> {
-    let found = path.symlink_metadata().ok()?;
-    if !found.is_file() || found.len() > VALUE_MAX as u64 {
-        return None;
-    }
-    let bytes = Zeroizing::new(fs::read(path).ok()?);
-    let text = std::str::from_utf8(&bytes).ok()?;
-    web::is_key_file(text).then(|| SecretValue::new(Zeroizing::new(text.to_owned())))
 }
 
 fn ok_response() -> Vec<u8> {

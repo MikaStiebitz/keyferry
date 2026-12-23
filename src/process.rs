@@ -291,6 +291,10 @@ impl Drop for Child {
 pub fn c_string(input: &str) -> Result<CString> {
     CString::new(input).map_err(|_| anyhow::anyhow!("The command contains a NUL character"))
 }
+pub fn exists(pid: libc::pid_t) -> bool {
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
 /// Whether the other side of a socket has closed it.
 pub fn hung_up(fd: libc::c_int) -> bool {
     let mut byte = 0_u8;

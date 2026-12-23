@@ -43,7 +43,7 @@ struct KeyferryApp: App {
             QuickCopy().environment(model).environment(lock).tint(.accent)
         }
         .menuBarExtraStyle(.window)
-        Settings { SettingsView().environment(lock).environment(updater).tint(.accent) }
+        Settings { SettingsView().environment(model).environment(lock).environment(updater).tint(.accent) }
     }
 
     private func act(_ action: @escaping (Secret) async -> Void) {

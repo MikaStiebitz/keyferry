@@ -40,7 +40,7 @@ If a key shows up in the output, the agent reads `[keyferry:stripe-live-shop]` i
 | Storing it | Goes into the vault on its own | One click on “Save”. A downloaded key file goes in on its own |
 | Using it | Your agent, by name | Your agent, by name |
 
-You sign in yourself, once per service. Keyferry never sees your password, and your agent never sees the page.
+You sign in yourself, once per service, or not at all if you let Keyferry use [your everyday Chrome](#use-your-everyday-chrome). Keyferry never sees your password, and your agent never sees the page.
 
 ## Install
 
@@ -57,6 +57,15 @@ curl -fsSL https://github.com/MikaStiebitz/keyferry/releases/latest/download/ins
 Then start a new agent session. That's it. Both ways start the background service and set up Claude Code and Codex, whichever they find. The app asks once whether it should open only with Touch ID. `keyferry doctor` shows whether everything is running.
 
 You do not install the Chrome extension yourself. When your agent requests a key, Keyferry opens Chrome with a profile of its own, and the extension is already in it. Your everyday Chrome stays as it is.
+
+### Use your everyday Chrome
+
+Keyferry's own Chrome knows none of your sign-ins, so you sign in there once per service. If you would rather use the Chrome in which you are signed in already, turn on “Use my everyday Chrome” in the app under Settings, Browser. Chrome then wants you to add the extension by hand, just once: turn on “Developer mode” on its extensions page, leave it on, and drag the folder onto it that the app shows you.
+
+- Keyferry only works in the tab it opens for a request, and in tabs opened from there. In all other tabs it does nothing. It closes only its own tabs.
+- Nothing is copied: no cookies, no passwords, no history.
+- Other extensions and AI agents that control the same Chrome can see a new key while the page shows it. In Keyferry's own Chrome there are none. That is why it stays the default.
+- If the extension does not answer within 25 seconds, Keyferry opens its own Chrome instead.
 
 **It works in all your projects.** The installation adds a short rule for your agents: use Keyferry for every key, never ask for one in the chat. For Claude Code it is the file `~/.claude/rules/keyferry.md`, for Codex a marked section in `~/.codex/AGENTS.md`. The rest of that file stays as it is, and `keyferry uninstall` takes both out again.
 

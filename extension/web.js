@@ -113,7 +113,7 @@
     const reply = await send({ type: 'capture', request_id: request.request_id, value });
     if (reply.ok) {
       if (copied) panel.emptyClipboard();
-      end(`Saved as ${request.name}`, 'Your AI only knows the name. This window will close in a moment.');
+      end(`Saved as ${request.name}`, 'Your AI only knows the name. This page closes in a moment.');
     } else {
       panel.show({ title: 'Key not saved', lines: [reply.message || 'Keyferry cannot be reached.'], buttons: [['Back', ask]] });
     }
@@ -122,8 +122,8 @@
   async function cancel() {
     busy = true;
     const reply = await send({ type: 'cancel', request_id: request.request_id });
-    if (reply.ok) end('Request cancelled', 'You can close this window.');
-    else panel.show({ title: 'Could not cancel', lines: ['Just close this window.'] });
+    if (reply.ok) end('Request cancelled', 'You can close this page.');
+    else panel.show({ title: 'Could not cancel', lines: ['Just close this page.'] });
   }
 
   function end(title, line) {
