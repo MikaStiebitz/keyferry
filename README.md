@@ -6,7 +6,18 @@
 
 **Your agent uses your keys without ever seeing them.**
 
-A vault for the Mac. Claude Code and Codex work with names like `stripe-live-shop`. Only the command you approve gets the real value.
+The moment an AI agent reads your `.env`, your live keys are in the chat.<br>
+Keyferry is a vault for the Mac that gives Claude Code and Codex names instead of keys.
+
+<img src="assets/problem.svg" width="100%" alt="Without Keyferry the agent reads the .env file and the live Stripe key ends up in the chat. With Keyferry the agent only uses the name stripe-live-shop, you approve with Touch ID, and only the command gets the key.">
+
+**[Install in one line](#install)** · [How it works](#how-it-works) · [Security](#security)
+
+</div>
+
+## The vault
+
+<div align="center">
 
 <img src="assets/demo.gif" width="800" alt="A Stripe key is pasted. Keyferry recognizes the provider and the environment and suggests a name. The key lands in the Shop project under Stripe and is copied for 30 seconds.">
 
@@ -170,6 +181,10 @@ xcrun actool assets/Keyferry.icon --compile app/Resources --app-icon Keyferry --
 ```
 
 **Release:** a tag like `v0.1.0` builds the package with GitHub Actions and attaches it to the release. By hand it is `scripts/package.sh ADDRESS`.
+
+## Contribute
+
+Found a key that Keyferry does not recognize, or a service you miss? [Open an issue](https://github.com/MikaStiebitz/keyferry/issues), without the key itself. And if Keyferry keeps your keys out of a chat, a star helps others find it.
 
 ## License
 

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 330" role="img" aria-labelledby="t">
+  <title id="t">Without Keyferry the agent reads the .env file and the live Stripe key ends up in the chat. With Keyferry the agent only uses the name stripe-live-shop, you approve with Touch ID, and the output is redacted.</title>
+  <style>
+    text { font: 14px -apple-system, "Segoe UI", system-ui, sans-serif; fill: #e6e8ee; }
+    .code { font: 13px ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+    .soft { fill: #9aa3b2; }
+    .head { font-size: 15px; font-weight: 600; }
+    .bad { fill: #ff9d94; }
+    .good { fill: #c3b5ff; }
+    .foot { font-weight: 600; }
+  </style>
+  <rect x=".5" y=".5" width="429" height="329" rx="16" fill="#151b23" stroke="#5c3036"/>
+  <text class="head" x="24" y="36">Without Keyferry</text>
+  <path d="M1 56h428" stroke="#2a313c"/>
+  <text class="code soft" x="24" y="88">&gt; List our Stripe products</text>
+  <text class="code" x="24" y="120">● Read .env</text>
+  <rect x="38" y="134" width="368" height="30" rx="6" fill="#4a2026"/>
+  <text class="code bad" x="50" y="154">STRIPE_API_KEY=sk_live_51Hx9…</text>
+  <text class="code" x="24" y="194">● stripe products list</text>
+  <text class="code soft" x="38" y="218">3 products</text>
+  <path d="M1 248h428" stroke="#2a313c"/>
+  <text class="foot bad" x="24" y="278">Your live key is now in the chat.</text>
+  <text class="soft" x="24" y="302">Also in the log on your disk and at the AI provider.</text>
+
+  <rect x="450.5" y=".5" width="429" height="329" rx="16" fill="#151b23" stroke="#5b3df0"/>
+  <text class="head" x="474" y="36">With Keyferry</text>
+  <path d="M451 56h428" stroke="#2a313c"/>
+  <text class="code soft" x="474" y="88">&gt; List our Stripe products</text>
+  <text class="code" x="474" y="120">● Keyferry: stripe products list</text>
+  <rect x="488" y="134" width="368" height="30" rx="6" fill="#2c2358"/>
+  <text class="code good" x="500" y="154">STRIPE_API_KEY=stripe-live-shop</text>
+  <text class="code" x="474" y="194">✓ You approved it with Touch ID</text>
+  <text class="code soft" x="488" y="218">3 products</text>
+  <path d="M451 248h428" stroke="#2a313c"/>
+  <text class="foot good" x="474" y="278">Your agent only knows a name.</text>
+  <text class="soft" x="474" y="302">Only the command gets the key.</text>
+</svg>
