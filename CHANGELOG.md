@@ -2,6 +2,13 @@
 
 The app shows the lines of every newer version before you update.
 
+## 0.1.11
+
+- **Touch ID no longer goes dead.** When another app came to the front at the same moment, macOS left the window open but no longer read your finger. Keyferry now opens it again by itself.
+- Saving a key in Chrome **no longer fails with “Keyferry cannot be reached”** although Keyferry is open. That happened when your agent had asked twice, or when Chrome had loaded the extension again. A page with a new key can now always save it, and asking twice no longer opens a second tab.
+- **Your agent now finds its way on its own.** It learns which fields are missing, which options the website offers and why a form was rejected, and corrects itself while the page stays open. It never sees the key.
+- **Full auto goes all the way**: it presses the buttons that lead to the form, chooses between similar options, creates the key and tries again if the website rejects a value. It never deletes, pays or authorizes anything.
+
 ## 0.1.10
 
 - Keyferry now fills in **the whole form** in Chrome: also radio buttons, menus, switches and lists of packages that a website built itself, such as on npm.
