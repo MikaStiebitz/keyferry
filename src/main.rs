@@ -11,6 +11,7 @@ mod github;
 mod keychain;
 mod manager;
 mod mcp;
+mod memory;
 mod native_host;
 mod paths;
 mod peer;
@@ -21,6 +22,7 @@ mod runner;
 mod secret;
 mod setup;
 mod vault;
+mod web;
 
 use std::io::{self, IsTerminal, Read, Write};
 

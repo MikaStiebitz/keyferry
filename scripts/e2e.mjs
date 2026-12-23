@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// End-to-end test: real Chrome, real daemon, real MCP client, fake github.com.
-// Never contacts GitHub and never touches the normal Chrome profile.
+// End-to-end test: real Chrome, real daemon, real MCP client, fake websites.
+// Never contacts a real service and never touches the normal Chrome profile.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -26,7 +26,7 @@ async function until(what, probe, ms = 12_000) {
   for (;;) {
     const value = await probe();
     if (value) return value;
-    if (Date.now() > end) throw new Error(`Zeit abgelaufen: ${what}`);
+    if (Date.now() > end) throw new Error(`timed out: ${what}`);
     await sleep(50);
   }
 }
@@ -91,15 +91,49 @@ const pages = {
 
 pages.offline = pages.refused;
 
+// Any other service. The key itself is only on the page after "Create".
+const SHOP = 'dash.example.com';
+const APPLE = 'appstoreconnect.apple.com';
+const ISSUER = '11111111-2222-3333-4444-555555555555';
+const DASHBOARD = `<!doctype html><title>Keys</title><h1>Create a key</h1>
+  <p>Issuer ID</p><p>${ISSUER}</p>
+  <label for="n">Token name *</label><input id="n">
+  <label>Access <select id="a"><option value="">Choose</option><option value="dev">Developer</option></select></label>
+  <label><input type="checkbox" id="c"> Read only</label>
+  <label>Password <input type="password" id="p"></label>
+  <button id="go">Create</button><div id="out"></div>
+  <script>${PAGE_SCRIPT}
+    const at = (id) => document.getElementById(id);
+    let pasted = false;
+    addEventListener('paste', () => { pasted = true; }, true);
+    until(panelShown).then(async () => {
+      await until(() => at('n').value);
+      await fetch('/form', { method: 'POST', body: JSON.stringify(
+        [at('n').value, at('a').value, at('c').checked, at('p').value, location.pathname]) });
+      const { show, copy, file } = await (await fetch('/key')).json();
+      if (show) at('out').textContent = show;
+      window.copyKey = () => { const t = document.createElement('textarea'); t.value = copy; document.body.append(t); t.select(); const done = document.execCommand('copy'); t.remove(); return done; };
+      if (file) { const l = document.createElement('a'); l.href = '/download'; l.download = ''; document.body.append(l); l.click(); }
+      await fetch('/ready', { method: 'POST' });
+      until(async () => (await fetch('/stored')).status === 200).then(() => fetch('/pasted?' + pasted));
+    });</script>`;
+
 async function fakeGithub(kind, tls) {
-  const state = { tokens: [], reports: {}, urls: [], stored: false, go: false };
+  const state = { tokens: [], reports: {}, urls: [], stored: false, go: false, key: {}, file: {} };
   const mint = () => { const token = newToken(); state.tokens.push(token); return token; };
   const server = https.createServer(tls, async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const { pathname } = new URL(req.url, 'https://github.com');
     const html = (body) => res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(body);
-    if (pathname === '/settings/personal-access-tokens/new') { state.urls.push(req.url); html(pages[kind].form); }
+    const json = (value) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
+    if (pathname === '/keys') html(DASHBOARD);
+    else if (pathname === '/form') { state.form = JSON.parse(Buffer.concat(chunks)); res.end(); }
+    else if (pathname === '/key') json(state.key);
+    else if (pathname === '/ready') { state.ready = true; res.end(); }
+    else if (pathname === '/pasted') { state.pasted = req.url.endsWith('true'); res.end(); }
+    else if (pathname === '/download') res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename="${state.file.name}"` }).end(state.file.data);
+    else if (pathname === '/settings/personal-access-tokens/new') { state.urls.push(req.url); html(pages[kind].form); }
     else if (pathname === '/settings/personal-access-tokens' && req.method === 'POST') html(pages[kind].created(mint()));
     else if (pathname === '/mint') res.end(mint());
     else if (pathname === '/stored') res.writeHead(state.stored ? 200 : 202).end();
@@ -127,7 +161,8 @@ async function startStack(kind, tls, source) {
     KEYFERRY_TEST_CHROME_ARGS: JSON.stringify([
       '--headless=new',
       '--ignore-certificate-errors',
-      `--host-resolver-rules=MAP github.com:443 127.0.0.1:${github.port}, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`,
+      '--remote-debugging-port=0',
+      `--host-resolver-rules=${['github.com', SHOP, APPLE].map((host) => `MAP ${host}:443 127.0.0.1:${github.port}`).join(', ')}, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`,
     ]),
   };
   const binary = path.join(base, 'bin/keyferry');
@@ -291,6 +326,81 @@ const scenarios = {
     const { request: ended } = await waitFor(stack, id);
     check('quit', 'quitting Chrome cancels the request', ended.status === 'cancelled');
   },
+};
+
+// Clicks a button of the panel like a mouse does. Scripts cannot do that, not even ours.
+async function clickPanel(stack, label, copyFirst) {
+  const [port] = fs.readFileSync(path.join(stack.base, 'chrome-profile/DevToolsActivePort'), 'utf8').split('\n');
+  const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+  const page = targets.find(({ type, url }) => type === 'page' && url.startsWith('https://'));
+  const socket = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+  const replies = new Map();
+  let id = 0;
+  socket.onmessage = ({ data }) => { const reply = JSON.parse(data); replies.get(reply.id)?.(reply.result); };
+  const call = (method, params = {}) => new Promise((resolve) => { replies.set(++id, resolve); socket.send(JSON.stringify({ id, method, params })); });
+  const text = (node) => (node.nodeValue ?? '') + (node.children ?? []).map(text).join('');
+  const find = (node, inside) => {
+    if (inside && node.nodeName === 'BUTTON' && text(node) === label) return node;
+    for (const root of node.shadowRoots ?? []) { const hit = find(root, inside || root.shadowRootType === 'closed'); if (hit) return hit; }
+    for (const child of node.children ?? []) { const hit = find(child, inside); if (hit) return hit; }
+    return null;
+  };
+  try {
+    if (copyFirst) {
+      const { result } = await call('Runtime.evaluate', { expression: 'copyKey()', userGesture: true });
+      if (!result.value) throw new Error('the page could not copy');
+    }
+    const button = await until(`button "${label}"`, async () => find((await call('DOM.getDocument', { depth: -1, pierce: true })).root, false));
+    const { quads: [quad] } = await call('DOM.getContentQuads', { nodeId: button.nodeId });
+    const point = { x: (quad[0] + quad[4]) / 2, y: (quad[1] + quad[5]) / 2, button: 'left', clickCount: 1 };
+    await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+    await call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+  } finally { socket.close(); }
+}
+
+async function website(kind, stack, { host = SHOP, key = {}, file = {}, value, click }) {
+  stack.state.tokens.push(value);
+  Object.assign(stack.state, { key, file });
+  const { request_id: id } = await stack.tool('request_secret', {
+    name: 'shop-key', url: `https://${host}/keys`, project: 'Shop', environment: 'test', description: 'Deploy',
+    fill: { 'Token name': 'shop-deploy', Access: 'Developer', 'Read only': 'yes', Password: 'never' },
+  });
+  await until('key on the page', () => stack.state.ready);
+  check(kind, 'form filled in, password left alone',
+    JSON.stringify(stack.state.form) === JSON.stringify(['shop-deploy', 'dev', true, '', '/keys']));
+  if (click) await clickPanel(stack, click, Boolean(key.copy));
+  const listed = await until('key stored', async () => {
+    const reply = await waitFor(stack, id);
+    return reply.request?.status !== 'pending' && reply;
+  }, 20_000);
+  stack.state.stored = true;
+  const [secret] = listed.secrets;
+  check(kind, 'key stored', listed.request.status === 'stored' && listed.secrets.length === 1 && secret.project === 'Shop');
+  const { stdout } = await stack.tool('run_with_secrets', {
+    argv: ['/bin/sh', '-c', 'printf %s "$KEY" | /usr/bin/shasum -a 256'], env: { KEY: 'shop-key' },
+  });
+  check(kind, 'command receives the real value', stdout.startsWith(sha256(value)));
+  return secret;
+}
+
+scenarios.shape = async (stack) => {
+  const value = `sk_${'test'}_${alnum(40)}`;
+  const secret = await website('shape', stack, { key: { show: `Your key: ${value} (copy it now)` }, value, click: 'Save' });
+  check('shape', 'provider recognized', secret.provider === 'stripe-test');
+};
+scenarios.paste = async (stack) => {
+  const value = alnum(40);
+  await website('paste', stack, { key: { copy: value }, value, click: 'Save copied key' });
+  await until('paste report', () => stack.state.pasted !== undefined);
+  check('paste', 'page does not notice the paste', stack.state.pasted === false);
+};
+scenarios.file = async (stack) => {
+  const value = `-----BEGIN ${'PRIVATE'} KEY-----\n${alnum(64)}\n${alnum(64)}\n-----END ${'PRIVATE'} KEY-----\n`;
+  const secret = await website('file', stack, { host: APPLE, key: { file: true }, file: { name: 'AuthKey_ABC123DEF4.p8', data: value }, value });
+  check('file', 'Apple key keeps its IDs', secret.provider === 'apple' && secret.note === `Deploy · Key ID: ABC123DEF4 · Issuer ID: ${ISSUER}`);
+  check('file', 'downloaded file is gone', fs.readdirSync(path.join(stack.base, 'incoming')).length === 0
+    && !fs.existsSync(path.join(stack.base, 'home/Downloads')));
 };
 
 scenarios.closed = async (stack) => {

@@ -9,7 +9,7 @@ use std::{
             fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
         },
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr,
 };
 
@@ -50,6 +50,8 @@ pub struct Paths {
     pub config: PathBuf,
     pub chrome_profile: PathBuf,
     pub extension: PathBuf,
+    /// Where the Chrome of Keyferry puts downloads. The daemon empties it at once.
+    pub incoming: PathBuf,
 }
 
 impl Paths {
@@ -80,12 +82,36 @@ impl Paths {
             config: base.join("config.json"),
             chrome_profile: base.join("chrome-profile"),
             extension: base.join("extension"),
+            incoming: base.join("incoming"),
             base,
         })
     }
 
     pub fn installed_binary(&self) -> PathBuf {
         self.base.join("bin/keyferry")
+    }
+
+    /// Never overwrites: a second file of the same name gets a number.
+    pub fn move_to_downloads(&self, file: &Path) -> Result<()> {
+        #[cfg(feature = "testing")]
+        let home = self.base.join("home");
+        #[cfg(not(feature = "testing"))]
+        let home = user()?.home;
+        let folder = home.join("Downloads");
+        fs::create_dir_all(&folder)?;
+        let name = file.file_name().context("Invalid file name")?;
+        let target = (0..1000)
+            .map(|count| {
+                let mut numbered = OsString::new();
+                if count > 0 {
+                    numbered.push(format!("{count} "));
+                }
+                numbered.push(name);
+                folder.join(numbered)
+            })
+            .find(|target| target.symlink_metadata().is_err())
+            .context("The Downloads folder is full of files with this name")?;
+        fs::rename(file, target).context("Could not move a download")
     }
 
     pub fn lock(&self) -> Result<File> {

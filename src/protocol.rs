@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Read, Write},
     os::{fd::AsRawFd, unix::net::UnixStream},
     time::{Duration, Instant},
@@ -16,6 +16,7 @@ use crate::{
     process,
     secret::SecretValue,
     vault::{Approval, Environment, Permissions, SecretMetadata},
+    web::WebRequest,
 };
 
 pub const MAX_FRAME: usize = 1024 * 1024;
@@ -26,6 +27,9 @@ pub struct RunRequest {
     pub argv: Vec<String>,
     pub cwd: String,
     pub env: BTreeMap<String, String>,
+    /// Variables that get the path of a file with the value, not the value.
+    #[serde(default)]
+    pub as_files: BTreeSet<String>,
     #[serde(default = "default_run_timeout")]
     pub timeout_secs: u64,
 }
@@ -48,15 +52,29 @@ pub enum Request {
         #[serde(flatten)]
         token: TokenRequest,
     },
+    RequestSecret {
+        #[serde(flatten)]
+        web: WebRequest,
+    },
     WaitRequest {
         request_id: String,
         #[serde(default = "default_wait_timeout")]
         timeout_secs: u64,
     },
-    CurrentCapture,
+    CurrentCapture {
+        /// Where the page comes from. Chrome vouches for it, the page cannot choose it.
+        origin: String,
+    },
     Capture {
         request_id: String,
+        origin: String,
         value: SecretValue,
+    },
+    /// Apple's issuer ID. Commands need it next to the key, and it is no secret.
+    CaptureIssuer {
+        request_id: String,
+        origin: String,
+        issuer: String,
     },
     CancelRequest {
         request_id: String,
@@ -126,20 +144,31 @@ pub enum CaptureStatus {
 impl CaptureStatus {
     pub fn message(self) -> &'static str {
         match self {
-            Self::Pending => "The token request is open",
-            Self::Stored => "Token stored",
-            Self::Expired => "The token request has expired",
-            Self::Cancelled => "The token request was cancelled",
+            Self::Pending => "The request is open",
+            Self::Stored => "Stored",
+            Self::Expired => "The request has expired",
+            Self::Cancelled => "The request was cancelled",
         }
     }
 }
 
 #[derive(Serialize)]
-pub struct CaptureInfo<'a> {
-    pub request_id: &'a str,
-    pub name: &'a str,
-    pub permissions: &'a Permissions,
-    pub expires_in_days: u16,
+#[serde(untagged)]
+pub enum CaptureInfo<'a> {
+    Github {
+        request_id: &'a str,
+        name: &'a str,
+        permissions: &'a Permissions,
+        expires_in_days: u16,
+    },
+    Web {
+        request_id: &'a str,
+        name: &'a str,
+        host: &'a str,
+        fill: &'a BTreeMap<String, String>,
+        /// Regular expression for keys that can be recognized on a page.
+        pattern: &'a str,
+    },
 }
 
 #[derive(Serialize)]
@@ -299,7 +328,7 @@ mod tests {
     #[test]
     fn capture_debug_has_no_value() {
         let request: Request =
-            serde_json::from_str(r#"{"type":"Capture","request_id":"id","value":"erase-me"}"#)
+            serde_json::from_str(r#"{"type":"Capture","request_id":"id","origin":"https://github.com","value":"erase-me"}"#)
                 .unwrap();
         let debug = format!("{request:?}");
         assert!(debug.contains("<redacted>"));

@@ -113,18 +113,20 @@ impl Session {
             extension == paths.base.canonicalize()?.join("extension") && extension.is_dir(),
             "Invalid extension path"
         );
-        match DirBuilder::new().mode(0o700).create(&paths.chrome_profile) {
-            Ok(()) => (),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-            Err(_) => return Err(anyhow!("Could not create the Chrome profile")),
+        for folder in [&paths.chrome_profile, &paths.incoming] {
+            match DirBuilder::new().mode(0o700).create(folder) {
+                Ok(()) => (),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                Err(_) => return Err(anyhow!("Could not create a folder for Chrome")),
+            }
+            let found = folder.symlink_metadata()?;
+            ensure!(
+                found.is_dir()
+                    && found.uid() == unsafe { libc::geteuid() }
+                    && found.mode() & 0o777 == 0o700,
+                "The Chrome profile is not safe"
+            );
         }
-        let profile = paths.chrome_profile.symlink_metadata()?;
-        ensure!(
-            profile.is_dir()
-                && profile.uid() == unsafe { libc::geteuid() }
-                && profile.mode() & 0o777 == 0o700,
-            "The Chrome profile is not safe"
-        );
         let profile = paths
             .chrome_profile
             .to_str()
@@ -204,6 +206,12 @@ impl Session {
             loaded["id"].as_str().is_some_and(|id| !id.is_empty()),
             "The Chrome extension was not loaded"
         );
+        // Some services hand out a key only as a file, and only once.
+        session.call(
+            "Browser.setDownloadBehavior",
+            json!({"behavior": "allow", "downloadPath": paths.incoming}),
+            REPLY_TIMEOUT,
+        )?;
         let deadline = Instant::now() + REPLY_TIMEOUT;
         let blank = loop {
             let remaining = deadline.saturating_duration_since(Instant::now());

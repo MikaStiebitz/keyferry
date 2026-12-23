@@ -3,6 +3,7 @@
 (() => {
   const FORM_PATH = '/settings/personal-access-tokens/new';
   const masker = new globalThis.KeyferryMasker();
+  const panel = globalThis.keyferryPanel;
   const visible = new Set(); // tokens the human owns: never mask these again
   const handled = new Set(); // tokens already being processed
   let openRequest = null;
@@ -25,7 +26,8 @@
       reply = await send({ type: 'current' });
       if (reply.ok) break;
     }
-    return reply;
+    // A request for another website is up to web.js.
+    return reply.request?.host ? { ok: true, request: null } : reply;
   }
 
   function scan(root) {
@@ -109,65 +111,6 @@
     openRequest = null;
     panel.show({ title: 'Request cancelled', lines: ['You can close this window.'] });
   }
-
-  const panel = (() => {
-    let host;
-    let box;
-    const element = (tag, text) => {
-      const node = document.createElement(tag);
-      node.textContent = text;
-      return node;
-    };
-    function mount() {
-      if (host?.isConnected) return;
-      if (!host) {
-        host = document.createElement('div');
-        const root = host.attachShadow({ mode: 'closed' });
-        const sheet = new CSSStyleSheet();
-        sheet.replaceSync(`
-          :host { all: initial; position: fixed; top: 76px; right: 16px; z-index: 2147483647; }
-          section {
-            box-sizing: border-box; width: 280px; padding: 16px; border-radius: 10px;
-            color-scheme: light dark; font: 14px/1.45 -apple-system, system-ui, sans-serif;
-            color: light-dark(#1f2328, #f0f6fc); background: light-dark(#fff, #151b23);
-            border: 1px solid light-dark(#d1d9e0, #3d444d);
-            box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
-          }
-          h2 { margin: 0; font-size: 15px; line-height: 1.3; }
-          p { margin: 8px 0 0; overflow-wrap: anywhere; }
-          button {
-            margin: 12px 8px 0 0; padding: 6px 12px; font: inherit; color: inherit;
-            background: light-dark(#f6f8fa, #212830); cursor: pointer;
-            border: 1px solid light-dark(#d1d9e0, #3d444d); border-radius: 6px;
-          }
-          button:focus-visible { outline: 2px solid light-dark(#0969da, #4493f8); outline-offset: 2px; }
-        `);
-        root.adoptedStyleSheets = [sheet];
-        box = document.createElement('section');
-        box.setAttribute('role', 'status');
-        box.setAttribute('aria-live', 'polite');
-        root.append(box);
-      }
-      document.documentElement.append(host);
-    }
-    return {
-      show({ title, lines = [], buttons = [] }) {
-        mount();
-        box.replaceChildren(
-          element('h2', title),
-          ...lines.map((line) => element('p', line)),
-          ...buttons.map(([label, action]) => {
-            const button = element('button', label);
-            button.type = 'button';
-            // The page can dispatch clicks too; only real ones count.
-            button.addEventListener('click', (event) => { if (event.isTrusted) action(); });
-            return button;
-          }),
-        );
-      },
-      hide() { host?.remove(); },
-    };
-  })();
 
   new MutationObserver((mutations) => {
     for (const { type, target, addedNodes } of mutations) {

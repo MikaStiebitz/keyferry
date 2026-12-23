@@ -110,6 +110,17 @@ static ASSIGNED: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// All shapes as one expression that JavaScript understands too. Addresses with
+/// a password stay out, they would match links on a page.
+pub static PAGE_PATTERN: LazyLock<String> = LazyLock::new(|| {
+    let rules = RULES
+        .iter()
+        .filter(|(label, _)| *label != "database-url")
+        .map(|(_, rule)| *rule)
+        .collect::<Vec<_>>();
+    format!(r"\b(?:{})", rules.join("|"))
+});
+
 fn label(bytes: &[u8]) -> Option<&'static str> {
     let index = EACH.matches(bytes).iter().next()?;
     Some(RULES.get(index).map_or("private-key", |(label, _)| label))

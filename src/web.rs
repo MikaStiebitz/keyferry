@@ -1,0 +1,185 @@
+//! A key from the website of any service. The page can be anything, so nothing
+//! on it ever goes back to the agent, and the human picks what is stored.
+
+use std::{collections::BTreeMap, sync::LazyLock};
+
+use anyhow::{Result, anyhow, ensure};
+use regex::Regex;
+use serde::Deserialize;
+use url::Url;
+
+use crate::{
+    date, detect,
+    github::{clean_project, valid_name, valid_note},
+    vault::Environment,
+};
+
+pub const APPLE_KEYS: &str = "https://appstoreconnect.apple.com";
+const FIELDS: usize = 12;
+
+static KEY_FILE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\A(?:Auth|Api)Key_([A-Z0-9]{8,16})\.p8\z").unwrap());
+static UUID: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z").unwrap()
+});
+/// Services whose keys have no telling shape. The name is part of their domain.
+const BY_HOST: &[&str] = &[
+    "algolia",
+    "apple",
+    "clerk",
+    "cloudflare",
+    "datadog",
+    "deepseek",
+    "discord",
+    "dropbox",
+    "expo",
+    "firebase",
+    "mistral",
+    "netlify",
+    "paypal",
+    "railway",
+    "revenuecat",
+    "vercel",
+];
+
+#[derive(Debug, Deserialize)]
+pub struct WebRequest {
+    pub name: String,
+    pub url: String,
+    /// Label of a form field and what goes into it.
+    #[serde(default)]
+    pub fill: BTreeMap<String, String>,
+    /// Calendar day, for example 2027-03-31.
+    pub expires_on: Option<String>,
+    #[serde(default)]
+    pub description: String,
+    pub project: Option<String>,
+    pub environment: Option<Environment>,
+    #[serde(skip)]
+    pub host: String,
+    /// Belongs to an Apple key, is no secret and stands on the same page.
+    #[serde(skip)]
+    pub issuer: Option<String>,
+}
+
+impl WebRequest {
+    /// Checks everything and returns the address to open.
+    pub fn check(&mut self) -> Result<Url> {
+        ensure!(valid_name(&self.name), "Invalid secret name");
+        ensure!(valid_note(&self.description), "Invalid description");
+        ensure!(
+            self.fill.len() <= FIELDS
+                && self
+                    .fill
+                    .iter()
+                    .flat_map(|(label, value)| [label, value])
+                    .all(|text| !text.trim().is_empty() && valid_note(text)),
+            "Fill at most {FIELDS} fields, each with a label and a value of one line"
+        );
+        date::expiry(self.expires_on.as_deref())?;
+        self.project = clean_project(self.project.take())?;
+        let invalid = || anyhow!("The address must be a public https:// page");
+        let url = Url::parse(&self.url).map_err(|_| invalid())?;
+        let host = url.domain().ok_or_else(invalid)?;
+        ensure!(
+            url.scheme() == "https"
+                && url.port().is_none()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && host.contains('.')
+                && self.url.len() <= 2000,
+            invalid()
+        );
+        self.host = host.to_owned();
+        Ok(url)
+    }
+
+    /// The service, from the shape of the value or else from the website.
+    pub fn provider(&self, found: &'static str) -> &'static str {
+        let by_host = || {
+            let mut labels = self.host.rsplit('.').skip(1);
+            let label = labels.next()?;
+            BY_HOST.iter().find(|known| **known == label).copied()
+        };
+        match found {
+            "other" | "jwt" | "private-key" => by_host().unwrap_or(found),
+            found => found,
+        }
+    }
+
+    /// Description, plus what a command needs besides an Apple key.
+    pub fn note(&self, file: Option<&str>) -> Option<String> {
+        let key = file
+            .and_then(|file| KEY_FILE.captures(file))
+            .map(|found| format!("Key ID: {}", &found[1]));
+        let issuer = key
+            .as_ref()
+            .and(self.issuer.as_ref())
+            .map(|id| format!("Issuer ID: {id}"));
+        let parts: Vec<_> = Some(self.description.clone())
+            .filter(|text| !text.is_empty())
+            .into_iter()
+            .chain(key)
+            .chain(issuer)
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+}
+
+pub fn valid_issuer(text: &str) -> bool {
+    UUID.is_match(text)
+}
+
+/// Whether a downloaded file is a key. Anything else belongs to the user.
+pub fn is_key_file(text: &str) -> bool {
+    text.contains("PRIVATE KEY-----") || detect::identify(text).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(url: &str) -> WebRequest {
+        serde_json::from_value(serde_json::json!({"name": "key-1", "url": url})).unwrap()
+    }
+
+    #[test]
+    fn only_public_https_pages() {
+        for url in [
+            "http://dash.cloudflare.com/",
+            "https://localhost/",
+            "https://127.0.0.1/",
+            "https://[::1]/",
+            "https://a:b@example.com/",
+            "https://example.com:8443/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+        ] {
+            assert!(request(url).check().is_err(), "{url}");
+        }
+        let mut good = request("https://dash.cloudflare.com/profile/api-tokens");
+        good.check().unwrap();
+        assert_eq!(good.host, "dash.cloudflare.com");
+        assert_eq!(good.provider("other"), "cloudflare");
+        assert_eq!(good.provider("stripe-live"), "stripe-live");
+        good.fill.insert("Name".into(), "two\nlines".into());
+        assert!(good.check().is_err());
+    }
+
+    #[test]
+    fn apple_key_keeps_its_ids() {
+        let mut request = request("https://appstoreconnect.apple.com/access/integrations/api");
+        request.check().unwrap();
+        request.description = "Notarize".into();
+        assert_eq!(request.note(None).unwrap(), "Notarize");
+        request.issuer = Some("00000000-1111-2222-3333-444444444444".into());
+        assert_eq!(
+            request.note(Some("AuthKey_ABC123DEF4.p8")).unwrap(),
+            "Notarize · Key ID: ABC123DEF4 · Issuer ID: 00000000-1111-2222-3333-444444444444"
+        );
+        assert_eq!(request.provider("private-key"), "apple");
+        assert!(valid_issuer(request.issuer.as_deref().unwrap()));
+        assert!(!valid_issuer("not an id"));
+        assert!(!is_key_file("recovery codes: 1234 5678"));
+    }
+}

@@ -257,8 +257,8 @@ fn empty_list_and_capture_parent_check() {
         "No secrets stored."
     );
     for request in [
-        json!({"type":"Capture", "request_id":"unused", "value":VALUE}),
-        json!({"type":"CurrentCapture"}),
+        json!({"type":"Capture", "request_id":"unused", "origin":"https://github.com", "value":VALUE}),
+        json!({"type":"CurrentCapture", "origin":"https://github.com"}),
     ] {
         let response = fixture.request(request);
         assert!(
@@ -459,6 +459,34 @@ fn linked_secret_stays_in_the_password_manager() {
             );
         }
     }
+}
+
+#[test]
+fn key_file_exists_only_in_memory_and_only_while_the_command_runs() {
+    let fixture = Fixture::start("allow");
+    fixture.seed();
+    let run = |files: Value| {
+        fixture.request(json!({
+            "type": "Run", "cwd": fixture.path(), "env": {"T": NAME}, "as_files": files, "timeout_secs": 10,
+            "argv": ["/bin/sh", "-c", "echo \"$T\"; /usr/bin/stat -f %Lp \"$T\"; /bin/cat \"$T\"; /bin/df \"$T\" | /usr/bin/tail -1"],
+        }))
+    };
+    let output = run(json!(["T"]));
+    assert_eq!(output["exit_code"], 0, "{output}");
+    let stdout = output["stdout"].as_str().unwrap();
+    let path = Path::new(stdout.lines().next().unwrap());
+    assert!(path.starts_with(fixture.path()) && path.ends_with("T"));
+    assert!(stdout.contains("\n600\n") && stdout.contains(&format!("[keyferry:{NAME}]")));
+    assert!(stdout.contains("/dev/disk") && !stdout.contains(VALUE));
+    assert!(!path.parent().unwrap().exists());
+    let device = stdout.lines().last().unwrap().split_whitespace().next();
+    assert!(!Path::new(device.unwrap()).exists());
+    assert_eq!(fixture.approvals().len(), 1);
+
+    // The same command with the value itself is a different one.
+    run(json!([]));
+    assert_eq!(fixture.approvals().len(), 2);
+    assert!(run(json!(["OTHER"]))["error"].is_string());
 }
 
 #[test]

@@ -12,15 +12,24 @@ use crate::{client, secret::SecretValue};
 /// Follows from the public key in extension/manifest.json.
 pub const EXTENSION_ID: &str = "bdpokkcdldmddbdnjjikepnhbclcfinl";
 pub const ORIGIN_SCHEME: &str = "chrome-extension://";
-const MESSAGE_LIMIT: usize = 64 * 1024;
+/// A value of 64 KiB, with room for JSON escapes.
+const MESSAGE_LIMIT: usize = 256 * 1024;
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Message {
-    Current,
+    Current {
+        origin: String,
+    },
     Capture {
         request_id: String,
+        origin: String,
         value: SecretValue,
+    },
+    Issuer {
+        request_id: String,
+        origin: String,
+        issuer: String,
     },
     Cancel {
         request_id: String,
@@ -31,6 +40,7 @@ enum Message {
 struct Capture<'a> {
     r#type: &'static str,
     request_id: &'a str,
+    origin: &'a str,
     value: &'a str,
 }
 
@@ -64,21 +74,36 @@ fn read(input: &mut impl Read) -> Result<Message> {
 
 fn forward(message: Message) -> Result<Value> {
     match message {
-        Message::Current => {
-            let request = client::request(json!({"type": "CurrentCapture"}))?;
+        Message::Current { origin } => {
+            let request = client::request(json!({"type": "CurrentCapture", "origin": origin}))?;
             Ok(json!({"ok": true, "request": request}))
         }
         Message::Cancel { request_id } => {
             client::request(json!({"type": "CancelRequest", "request_id": request_id}))?;
             Ok(json!({"ok": true}))
         }
-        Message::Capture { request_id, value } => {
+        Message::Issuer {
+            request_id,
+            origin,
+            issuer,
+        } => {
+            client::request(json!({
+                "type": "CaptureIssuer", "request_id": request_id, "origin": origin, "issuer": issuer,
+            }))?;
+            Ok(json!({"ok": true}))
+        }
+        Message::Capture {
+            request_id,
+            origin,
+            value,
+        } => {
             let mut payload = Zeroizing::new(Vec::with_capacity(1024));
             serde_json::to_writer(
                 &mut *payload,
                 &Capture {
                     r#type: "Capture",
                     request_id: &request_id,
+                    origin: &origin,
                     value: value.expose(),
                 },
             )?;

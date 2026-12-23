@@ -39,8 +39,27 @@ struct TokenParams {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct SecretParams {
+    /// Name for the new secret: lowercase letters, digits and hyphens, at most 40 characters, for example "cloudflare-shop".
+    name: String,
+    /// The https:// page of the service where the key is created, as deep a link as you know.
+    url: String,
+    /// Fields of the form to fill in for the user: the visible label of the field mapped to its value, for example {"Token name": "shop-deploy", "Access": "Developer"}. Checkboxes take "yes". Ask for as little access as possible.
+    fill: Option<BTreeMap<String, String>>,
+    /// Last day Keyferry hands out the key, as YYYY-MM-DD. Leave it out if it should not expire.
+    expires_on: Option<String>,
+    /// What the key is for, at most 200 characters.
+    description: Option<String>,
+    /// Project the key belongs to, for example the name of the repository. Reuse a project name from list_secrets if one fits.
+    project: Option<String>,
+    /// development, test, staging or production, if the key belongs to one of them.
+    environment: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ListParams {
-    /// A request_id from request_github_token. Waits up to 45 seconds for that request to finish.
+    /// A request_id from request_github_token or request_secret. Waits up to 45 seconds for that request to finish.
     wait_for_request: Option<String>,
 }
 
@@ -60,6 +79,8 @@ struct RunParams {
     argv: Vec<String>,
     /// Environment variable name mapped to the name of a secret, for example {"GH_TOKEN": "github-docs-1"}.
     env: BTreeMap<String, String>,
+    /// Variables from `env` that should hold the path of a file with the value, for programs that read a key only from a file, for example ["APPLE_KEY"]. The file exists only in memory and only while the command runs.
+    as_files: Option<Vec<String>>,
     /// Absolute working directory. Default: the directory this server runs in.
     cwd: Option<String>,
     /// Time limit in seconds, 1 to 600. Default 120.
@@ -120,7 +141,34 @@ impl Keyferry {
     }
 
     #[tool(
-        description = "List the names and metadata of all stored secrets. Values are never returned. With wait_for_request it also waits for that token request and reports its status: pending, stored, expired or cancelled.",
+        description = "Get a new key or token from the website of any service except GitHub, for example Stripe, Cloudflare, OpenAI or App Store Connect. Opens a Chrome window at `url` and fills in the form fields you name; the user signs in, checks the form and creates the key. Keyferry takes the key from the page, the clipboard or the downloaded key file and stores it under `name`. You never see the page or the value. Returns at once with a request_id: tell the user what to create, then call list_secrets with wait_for_request.",
+        annotations(
+            title = "Request a key from a website",
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn request_secret(&self, Parameters(p): Parameters<SecretParams>) -> CallToolResult {
+        respond(move || {
+            client::request(message(
+                "RequestSecret",
+                json!({
+                    "name": p.name,
+                    "url": p.url,
+                    "fill": p.fill,
+                    "expires_on": p.expires_on,
+                    "description": p.description,
+                    "project": p.project,
+                    "environment": p.environment,
+                }),
+            ))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "List the names and metadata of all stored secrets. Values are never returned. With wait_for_request it also waits for that request and reports its status: pending, stored, expired or cancelled.",
         annotations(title = "List secrets", read_only_hint = true, open_world_hint = false)
     )]
     async fn list_secrets(&self, Parameters(p): Parameters<ListParams>) -> CallToolResult {
@@ -182,7 +230,7 @@ impl Keyferry {
             };
             client::request(message(
                 "Run",
-                json!({"argv": p.argv, "env": p.env, "cwd": cwd, "timeout_secs": p.timeout_secs}),
+                json!({"argv": p.argv, "env": p.env, "as_files": p.as_files, "cwd": cwd, "timeout_secs": p.timeout_secs}),
             ))
         })
         .await
@@ -191,7 +239,7 @@ impl Keyferry {
 
 #[tool_handler(
     name = "keyferry",
-    instructions = "Keyferry holds the user's API keys and tokens. Use it whenever a command needs a credential, instead of asking the user to paste one or reading .env files. You work with names only; values are never shown to you. Start with list_secrets."
+    instructions = "Keyferry holds the user's API keys and tokens. Use it whenever a command needs a credential, instead of asking the user to paste one or reading .env files. You work with names only; values are never shown to you. Start with list_secrets. If a key is missing, request it with request_github_token or request_secret instead of sending the user off to create it by hand."
 )]
 impl ServerHandler for Keyferry {}
 

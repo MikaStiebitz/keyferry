@@ -19,6 +19,7 @@ use std::{
 
 use anyhow::{Result, anyhow, ensure};
 use time::OffsetDateTime;
+use url::Url;
 use zeroize::Zeroizing;
 
 use crate::{
@@ -30,6 +31,7 @@ use crate::{
     github::{TokenRequest, clean_project, valid_name, valid_note, valid_value},
     keychain::{load_or_create, random_id},
     manager,
+    memory::{self, MemoryDrive},
     paths::Paths,
     peer::{PeerAuthenticator, parent_pid},
     process,
@@ -38,6 +40,7 @@ use crate::{
     runner::Prepared,
     secret::SecretValue,
     vault::{Environment, Secret, SecretMetadata, Vault, now},
+    web::{self, WebRequest},
 };
 
 const REQUEST_LIFETIME: Duration = Duration::from_secs(15 * 60);
@@ -49,10 +52,35 @@ const VALUE_MAX: usize = 64 * 1024;
 
 struct OpenRequest {
     id: String,
-    token: TokenRequest,
+    wanted: Wanted,
     expires: Instant,
-    /// How long GitHub is asked to keep the token valid.
-    days: u16,
+}
+
+enum Wanted {
+    Github {
+        token: TokenRequest,
+        /// How long GitHub is asked to keep the token valid.
+        days: u16,
+    },
+    Web(WebRequest),
+}
+
+impl Wanted {
+    fn name(&self) -> &str {
+        match self {
+            Self::Github { token, .. } => &token.name,
+            Self::Web(web) => &web.name,
+        }
+    }
+
+    /// A page of another website has no business with a GitHub request. For the
+    /// rest any page will do: signing in may lead anywhere, and the human picks.
+    fn concerns(&self, origin: &str) -> bool {
+        match self {
+            Self::Github { .. } => origin == "https://github.com",
+            Self::Web(_) => origin.starts_with("https://"),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -97,6 +125,7 @@ pub fn serve(paths: Paths) -> Result<()> {
     process::harden()?;
     unsafe { libc::umask(0o077) };
     let _lock = paths.lock()?;
+    memory::clean(&paths);
     let key = load_or_create(&paths.vault)?;
     let audit = Audit::open(&paths.audit, key.clone())?;
     let daemon = Arc::new(Daemon {
@@ -187,7 +216,7 @@ impl Daemon {
                 _ => None,
             };
             if let Some(event) = event {
-                self.audit.log_named(event, &open.token.name);
+                self.audit.log_named(event, open.wanted.name());
             }
         }
     }
@@ -197,6 +226,7 @@ impl Daemon {
             state.close_at = None;
             state.chrome.close();
         }
+        self.collect(state);
         if let Some(open) = &state.open {
             if Instant::now() >= open.expires {
                 self.finish_capture(state, CaptureStatus::Expired);
@@ -227,12 +257,18 @@ impl Daemon {
         let url = token.url()?;
         let days = token.days()?;
         token.project = clean_project(token.project)?;
+        self.open_request(Wanted::Github { token, days }, &url)
+    }
+
+    fn request_secret(&self, mut web: WebRequest) -> Result<Vec<u8>> {
+        let url = web.check()?;
+        self.open_request(Wanted::Web(web), &url)
+    }
+
+    fn open_request(&self, wanted: Wanted, url: &Url) -> Result<Vec<u8>> {
         let mut state = self.capture.lock().unwrap();
         self.refresh(&mut state)?;
-        ensure!(
-            state.open.is_none(),
-            "Another token request is already open"
-        );
+        ensure!(state.open.is_none(), "Another request is already open");
         {
             let vault = self.vault.lock().unwrap();
             vault.ensure_available()?;
@@ -240,22 +276,21 @@ impl Daemon {
                 !vault
                     .secrets()
                     .iter()
-                    .any(|entry| entry.metadata.name == token.name),
+                    .any(|entry| entry.metadata.name == wanted.name()),
                 "This secret name is already taken"
             );
         }
         let id = random_id()?;
-        self.audit.named(Event::Requested, &token.name)?;
-        if let Err(error) = state.chrome.open(&self.paths, &url) {
-            self.audit.log_named(Event::Cancelled, &token.name);
+        self.audit.named(Event::Requested, wanted.name())?;
+        if let Err(error) = state.chrome.open(&self.paths, url) {
+            self.audit.log_named(Event::Cancelled, wanted.name());
             return Err(error);
         }
         let expires_at = OffsetDateTime::now_utc() + REQUEST_LIFETIME;
         state.close_at = None;
         state.open = Some(OpenRequest {
             id: id.clone(),
-            token,
-            days,
+            wanted,
             expires: Instant::now() + REQUEST_LIFETIME,
         });
         Ok(protocol::encode_response(&Response::Pending {
@@ -276,7 +311,7 @@ impl Daemon {
             }
             ensure!(
                 state.open.as_ref().is_some_and(|open| open.id == id),
-                "Unknown token request"
+                "Unknown request"
             );
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() || process::stopping() {
@@ -291,7 +326,7 @@ impl Daemon {
         self.refresh(&mut state)?;
         ensure!(
             state.open.as_ref().is_some_and(|open| open.id == id),
-            "The token request is not open"
+            "The request is not open"
         );
         self.finish_capture(&mut state, CaptureStatus::Cancelled);
         state.chrome.close();
@@ -309,69 +344,179 @@ impl Daemon {
             parent.is_some()
                 && state.chrome.live_pid()? == parent
                 && self.auth.check(stream)? == pid,
-            "Tokens are only accepted from the Chrome that Keyferry started"
+            "Keys are only accepted from the Chrome that Keyferry started"
         );
         Ok(())
     }
 
-    fn current_capture(&self, stream: &UnixStream, pid: libc::pid_t) -> Result<Vec<u8>> {
+    fn current_capture(
+        &self,
+        stream: &UnixStream,
+        pid: libc::pid_t,
+        origin: &str,
+    ) -> Result<Vec<u8>> {
         let mut state = self.capture.lock().unwrap();
         self.refresh(&mut state)?;
         self.check_capture_peer(&mut state, stream, pid)?;
-        let capture = state.open.as_ref().map(|open| CaptureInfo {
-            request_id: &open.id,
-            name: &open.token.name,
-            permissions: &open.token.permissions,
-            expires_in_days: open.days,
-        });
+        let capture = state
+            .open
+            .as_ref()
+            .filter(|open| open.wanted.concerns(origin))
+            .map(|open| match &open.wanted {
+                Wanted::Github { token, days } => CaptureInfo::Github {
+                    request_id: &open.id,
+                    name: &token.name,
+                    permissions: &token.permissions,
+                    expires_in_days: *days,
+                },
+                Wanted::Web(web) => CaptureInfo::Web {
+                    request_id: &open.id,
+                    name: &web.name,
+                    host: &web.host,
+                    fill: &web.fill,
+                    pattern: &detect::PAGE_PATTERN,
+                },
+            });
         Ok(protocol::encode_response(&Response::CurrentCapture(
             capture,
         )))
     }
 
-    fn receive_token(
+    fn receive(
         &self,
         stream: &UnixStream,
         pid: libc::pid_t,
         id: &str,
+        origin: &str,
         value: SecretValue,
     ) -> Result<Vec<u8>> {
         let mut state = self.capture.lock().unwrap();
         self.refresh(&mut state)?;
         self.check_capture_peer(&mut state, stream, pid)?;
+        ensure!(
+            state
+                .open
+                .as_ref()
+                .is_some_and(|open| open.id == id && open.wanted.concerns(origin)),
+            "The request is not open"
+        );
+        self.store_captured(&mut state, value, None)?;
+        Ok(status_response(CaptureStatus::Stored))
+    }
+
+    fn receive_issuer(
+        &self,
+        stream: &UnixStream,
+        pid: libc::pid_t,
+        id: &str,
+        origin: &str,
+        issuer: String,
+    ) -> Result<Vec<u8>> {
+        let mut state = self.capture.lock().unwrap();
+        self.refresh(&mut state)?;
+        self.check_capture_peer(&mut state, stream, pid)?;
+        ensure!(
+            origin == web::APPLE_KEYS && web::valid_issuer(&issuer),
+            "Invalid issuer ID"
+        );
+        if let Some(open) = state.open.as_mut().filter(|open| open.id == id)
+            && let Wanted::Web(web) = &mut open.wanted
+        {
+            web.issuer = Some(issuer);
+        }
+        Ok(ok_response())
+    }
+
+    /// Puts the value into the vault for the open request and ends it. The
+    /// request stays open on failure: services show a key only once, so it must
+    /// be possible to try again.
+    fn store_captured(
+        &self,
+        state: &mut CaptureState,
+        value: SecretValue,
+        file: Option<&str>,
+    ) -> Result<()> {
         let open = state
             .open
             .as_ref()
-            .filter(|open| open.id == id)
-            .ok_or_else(|| anyhow!("The token request is not open"))?;
-        ensure!(valid_value(value.expose()), "Invalid GitHub token format");
-        let now = now();
-        let secret = Secret {
-            metadata: SecretMetadata {
-                id: random_id()?,
-                name: open.token.name.clone(),
-                provider: "github".into(),
-                created_at: now,
-                expires_at: Some(now + time::Duration::days(open.days.into())),
-                requested_permissions: open.token.permissions.clone(),
-                resource_owner: open.token.resource_owner.clone(),
-                note: Some(open.token.description.clone()).filter(|note| !note.is_empty()),
-                project: open.token.project.clone(),
-                environment: None,
-                source: None,
-            },
-            value,
+            .ok_or_else(|| anyhow!("The request is not open"))?;
+        let created_at = now();
+        let secret = match &open.wanted {
+            Wanted::Github { token, days } => {
+                ensure!(valid_value(value.expose()), "Invalid GitHub token format");
+                Secret {
+                    metadata: SecretMetadata {
+                        id: random_id()?,
+                        name: token.name.clone(),
+                        provider: "github".into(),
+                        created_at,
+                        expires_at: Some(created_at + time::Duration::days((*days).into())),
+                        requested_permissions: token.permissions.clone(),
+                        resource_owner: token.resource_owner.clone(),
+                        note: Some(token.description.clone()).filter(|note| !note.is_empty()),
+                        project: token.project.clone(),
+                        environment: None,
+                        source: None,
+                    },
+                    value,
+                }
+            }
+            Wanted::Web(web) => {
+                let (value, found) = checked(value)?;
+                Secret {
+                    metadata: SecretMetadata {
+                        id: random_id()?,
+                        name: web.name.clone(),
+                        provider: web.provider(found).into(),
+                        created_at,
+                        expires_at: date::expiry(web.expires_on.as_deref())?,
+                        requested_permissions: Default::default(),
+                        resource_owner: None,
+                        note: web.note(file),
+                        project: web.project.clone(),
+                        environment: web.environment,
+                        source: None,
+                    },
+                    value,
+                }
+            }
         };
-        // The request stays open on failure. GitHub shows the token only once,
-        // so the extension must be able to try again.
         self.vault
             .lock()
             .unwrap()
             .insert(secret)
-            .map_err(|_| anyhow!("Could not store the token in the vault"))?;
+            .map_err(|_| anyhow!("Could not store the key in the vault"))?;
         state.close_at = Some(Instant::now() + CLOSE_DELAY);
-        self.finish_capture(&mut state, CaptureStatus::Stored);
-        Ok(status_response(CaptureStatus::Stored))
+        self.finish_capture(state, CaptureStatus::Stored);
+        Ok(())
+    }
+
+    /// Takes a downloaded key file into the vault and deletes it. All other
+    /// downloads are the user's own and move on to their Downloads folder.
+    fn collect(&self, state: &mut CaptureState) {
+        let Ok(entries) = fs::read_dir(&self.paths.incoming) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let (path, name) = (entry.path(), entry.file_name());
+            let name = name.to_string_lossy();
+            if name.starts_with('.') || name.ends_with(".crdownload") {
+                // Chrome still writes to it, or never will again.
+                if !state.chrome.running() {
+                    let _ = fs::remove_file(&path);
+                }
+                continue;
+            }
+            let wanted = matches!(&state.open, Some(open) if matches!(open.wanted, Wanted::Web(_)));
+            let stored = wanted
+                && key_file(&path)
+                    .is_some_and(|value| self.store_captured(state, value, Some(&name)).is_ok());
+            if stored {
+                let _ = fs::remove_file(&path);
+            } else if let Err(error) = self.paths.move_to_downloads(&path) {
+                eprintln!("keyferry: {error}");
+            }
+        }
     }
 
     fn run(&self, request: RunRequest, stream: &UnixStream) -> Result<Vec<u8>> {
@@ -440,6 +585,22 @@ impl Daemon {
             .iter()
             .map(|(_, secret)| Ok((Arc::clone(secret), self.live(secret)?)))
             .collect::<Result<Vec<_>>>()?;
+        let files = prepared
+            .request
+            .env
+            .iter()
+            .filter(|(variable, _)| prepared.is_file(variable))
+            .filter_map(|(variable, name)| {
+                let (_, secret) = live
+                    .iter()
+                    .find(|(stored, _)| stored.metadata.name == *name)?;
+                Some((variable.as_str(), secret.value.expose().as_bytes()))
+            });
+        let drive = if prepared.request.as_files.is_empty() {
+            None
+        } else {
+            Some(MemoryDrive::new(&self.paths, files)?)
+        };
         let _running = self.running.read().unwrap();
         ensure!(!process::stopping(), "The daemon is shutting down");
         ensure!(
@@ -483,7 +644,7 @@ impl Daemon {
             let redactor = Redactor::new(known)?;
             // Without a working log nothing starts.
             audit(Event::Started, None)?;
-            (prepared.start(&selected)?, redactor)
+            (prepared.start(&selected, drive)?, redactor)
         };
         drop(gate);
         let finished = running.finish(redactor);
@@ -712,14 +873,22 @@ impl Daemon {
                 }))
             }
             Request::RequestGithubToken { token } => self.request_token(token),
+            Request::RequestSecret { web } => self.request_secret(web),
             Request::WaitRequest {
                 request_id,
                 timeout_secs,
             } => self.wait_request(&request_id, timeout_secs),
-            Request::CurrentCapture => self.current_capture(stream, pid),
-            Request::Capture { request_id, value } => {
-                self.receive_token(stream, pid, &request_id, value)
-            }
+            Request::CurrentCapture { origin } => self.current_capture(stream, pid, &origin),
+            Request::Capture {
+                request_id,
+                origin,
+                value,
+            } => self.receive(stream, pid, &request_id, &origin, value),
+            Request::CaptureIssuer {
+                request_id,
+                origin,
+                issuer,
+            } => self.receive_issuer(stream, pid, &request_id, &origin, issuer),
             Request::CancelRequest { request_id } => self.cancel(&request_id),
             Request::Run { run } => self.run(run, stream),
             Request::Add {
@@ -814,6 +983,17 @@ fn checked(value: SecretValue) -> Result<(SecretValue, &'static str)> {
         clean.push('\n');
     }
     Ok((SecretValue::new(clean), provider))
+}
+
+/// The content of a small text file, if it is a key.
+fn key_file(path: &Path) -> Option<SecretValue> {
+    let found = path.symlink_metadata().ok()?;
+    if !found.is_file() || found.len() > VALUE_MAX as u64 {
+        return None;
+    }
+    let bytes = Zeroizing::new(fs::read(path).ok()?);
+    let text = std::str::from_utf8(&bytes).ok()?;
+    web::is_key_file(text).then(|| SecretValue::new(Zeroizing::new(text.to_owned())))
 }
 
 fn ok_response() -> Vec<u8> {

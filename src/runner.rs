@@ -27,6 +27,7 @@ use time::OffsetDateTime;
 
 use crate::{
     approval::quote,
+    memory::MemoryDrive,
     paths::{Paths, user},
     process::{self, Child, Spawn, c_string, environment},
     protocol::{RunOutput, RunRequest},
@@ -74,6 +75,13 @@ impl Prepared {
                 .values()
                 .all(|name| crate::github::valid_name(name)),
             "Invalid secret reference"
+        );
+        ensure!(
+            request
+                .as_files
+                .iter()
+                .all(|name| request.env.contains_key(name)),
+            "as_files may only name variables from env"
         );
         let search_path = match fs::read(&paths.config) {
             Ok(bytes) => {
@@ -133,9 +141,16 @@ impl Prepared {
     }
 
     pub fn approval(&self, selected: &Selection) -> Approval {
-        let pairs = selected
+        // No variable has a space in its name, so this cannot be mistaken for another one.
+        let keys = selected.iter().map(|(key, _)| match self.is_file(key) {
+            true => format!("{key} file"),
+            false => key.clone(),
+        });
+        let keys = keys.collect::<Vec<_>>();
+        let pairs = keys
             .iter()
-            .map(|(key, secret)| (key.as_str(), secret.metadata.id.as_str()))
+            .zip(selected)
+            .map(|(key, (_, secret))| (key.as_str(), secret.metadata.id.as_str()))
             .collect::<Vec<_>>();
         Approval {
             key: approval_key(
@@ -160,7 +175,8 @@ impl Prepared {
                     .metadata
                     .environment
                     .map_or(String::new(), |place| format!("{}, ", place.label()));
-                format!("“{}” ({place}as {variable})", secret.metadata.name)
+                let kind = if self.is_file(variable) { "file " } else { "" };
+                format!("“{}” ({place}as {kind}{variable})", secret.metadata.name)
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -183,7 +199,11 @@ impl Prepared {
         hex::encode(hash.finalize())
     }
 
-    pub fn start(&self, selected: &Selection) -> Result<Running> {
+    pub fn is_file(&self, variable: &str) -> bool {
+        self.request.as_files.contains(variable)
+    }
+
+    pub fn start(&self, selected: &Selection, drive: Option<MemoryDrive>) -> Result<Running> {
         let account = user()?;
         let temporary = std::env::temp_dir();
         let mut env = [
@@ -199,10 +219,13 @@ impl Prepared {
         .map(|(key, value)| environment(key.as_bytes(), value.as_bytes()))
         .collect::<Result<Vec<_>>>()?;
         for (variable, secret) in selected {
-            env.push(environment(
-                variable.as_bytes(),
-                secret.value.expose().as_bytes(),
-            )?);
+            let file = drive.as_ref().filter(|_| self.is_file(variable));
+            let path = file.map(|drive| drive.path(variable));
+            let value = match &path {
+                Some(path) => path.as_os_str().as_bytes(),
+                None => secret.value.expose().as_bytes(),
+            };
+            env.push(environment(variable.as_bytes(), value)?);
         }
         let (stdout, out_write) = process::pipe()?;
         let (stderr, err_write) = process::pipe()?;
@@ -227,6 +250,7 @@ impl Prepared {
             stdout,
             stderr,
             deadline: Instant::now() + Duration::from_secs(self.request.timeout_secs),
+            _drive: drive,
         })
     }
 }
@@ -397,6 +421,8 @@ pub struct Running {
     stdout: File,
     stderr: File,
     deadline: Instant,
+    /// Goes away with its files when the command has ended.
+    _drive: Option<MemoryDrive>,
 }
 
 impl Running {
@@ -489,6 +515,7 @@ mod tests {
             config: base.join("config.json"),
             chrome_profile: base.join("chrome-profile"),
             extension: base.join("extension"),
+            incoming: base.join("incoming"),
         };
         let request = RunRequest {
             argv: vec![
@@ -498,6 +525,7 @@ mod tests {
             ],
             cwd: base.to_str().unwrap().into(),
             env: [("T".into(), "test".into())].into(),
+            as_files: Default::default(),
             timeout_secs: 1,
         };
         let mut vault = Vault::open(paths.vault.clone(), zeroize::Zeroizing::new([2; 32])).unwrap();
@@ -523,7 +551,7 @@ mod tests {
         let prepared = Prepared::new(request, &paths).unwrap();
         let selected = prepared.select(&vault).unwrap();
         let result = prepared
-            .start(&selected)
+            .start(&selected, None)
             .unwrap()
             .finish(Redactor::new(vault.secrets()).unwrap())
             .unwrap();
