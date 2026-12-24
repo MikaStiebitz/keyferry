@@ -6,7 +6,7 @@ globalThis.KeyferryKeys = class KeyferryKeys {
   static PRIVATE = /-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----/;
   static DATABASE = /^[a-z][a-z0-9+]{2,20}:\/\/[^\s:/@]{0,128}:[^\s@]{6,256}@\S+$/;
   static UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-  static PLACES = 'input:not([type=hidden],[type=password],[type=checkbox],[type=radio]),textarea,code,pre,kbd,samp,clipboard-copy,[data-clipboard-text],[class*=mono i]';
+  static PLACES = 'input:not([type=hidden],[type=password],[type=checkbox],[type=radio]),input[type=password][readonly],textarea,code,pre,kbd,samp,clipboard-copy,[data-clipboard-text],[class*=mono i]';
   // Next to a secret stands what everybody may know.
   static HARMLESS = /\b(id|public|publishable|url|endpoint|name|fingerprint|account|region|bucket)\b/;
 
@@ -70,17 +70,31 @@ globalThis.KeyferryKeys = class KeyferryKeys {
   // What is written next to a value or its button.
   static label(element) {
     const names = element.matches('input,textarea') ? KeyferryForm.names(element) : [KeyferryDom.plain(element.getAttribute('aria-label'))];
-    const named = names.find((name) => name && !/^copy\b|^kopieren/.test(name));
+    const named = names.find((name) => name && !/^copy\b|^kopieren/.test(name) && !KeyferryKeys.like(name));
     if (named) return named;
     for (let at = element, up = 0; at && up < 4; at = at.parentElement, up += 1) {
       for (let before = at.previousElementSibling; before; before = before.previousElementSibling) {
         const text = KeyferryDom.plain(before.textContent);
         // A value of its own is no label.
-        if (text && text.length <= 60 && !before.matches(KeyferryKeys.PLACES) && !before.querySelector(KeyferryKeys.PLACES)) return text;
+        if (text && text.length <= 60 && !KeyferryKeys.like(text) && !before.matches(KeyferryKeys.PLACES) && !before.querySelector(KeyferryKeys.PLACES)) return text;
         if (text) break;
       }
     }
     return '';
+  }
+
+  // Whether a text could hold a key or a part of one.
+  static like(text) {
+    return text.split(/[^\p{L}\p{N}]+/u).some((part) => part.length >= 28 || (part.length >= 12 && /\d/.test(part) && /\p{L}/u.test(part))) ||
+      text.split(/\s+/).some((word) => word.length >= 16 && (word.match(/\d/g) ?? []).length >= 4);
+  }
+
+  // Recognizes a value on the next page without keeping it. 32 bits say next to nothing
+  // about a key.
+  static print(value) {
+    let hash = 2166136261;
+    for (const letter of value) hash = Math.imul(hash ^ letter.codePointAt(0), 16777619);
+    return hash >>> 0;
   }
 
   static named(found, name) {
@@ -90,11 +104,16 @@ globalThis.KeyferryKeys = class KeyferryKeys {
   }
 
   // The one that is the key, if that is clear. `take` is the label that the agent named.
+  // `sure` marks values with the shape of a known service. Any other one must not be
+  // called something else.
   static choose(found, take) {
     const byValue = [...new Map(found.map((entry) => [entry.value, entry])).values()];
     const hit = take && KeyferryKeys.named(byValue, take);
     if (hit) return hit;
-    if (byValue.length <= 1) return byValue[0];
+    const wanted = KeyferryDom.plain(take).split(' ').filter(Boolean);
+    const other = (label) => KeyferryKeys.HARMLESS.test(label) ||
+      (take && label && !label.split(' ').some((word) => wanted.includes(word)));
+    if (byValue.length === 1) return byValue[0].sure || !other(byValue[0].label) ? byValue[0] : undefined;
     const secret = byValue.filter(({ label }) => !KeyferryKeys.HARMLESS.test(label));
     return secret.length === 1 ? secret[0] : undefined;
   }

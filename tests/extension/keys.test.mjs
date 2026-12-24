@@ -45,6 +45,28 @@ test('values without a shape are found where websites show keys', async () => {
   assert.equal(await pick('Access Key ID'), 'access key id');
 });
 
+test('a lone value that is called something else is not the key', async () => {
+  const choose = (html, take) => open(html).then((page) => page.run(`return KeyferryKeys.choose(keys.values(document).map((entry) => ({ ...entry, sure: keys.known(entry.value) })), ${JSON.stringify(take)})?.value;`));
+  const at = (label, value = PLAIN) => `<div><h3>${label}</h3><code>${value}</code></div>`;
+  assert.equal(await choose(at('Access Key ID')), undefined);
+  assert.equal(await choose(at('Webhook token'), 'Secret'), undefined);
+  assert.equal(await choose(at('Your secret'), 'Secret'), PLAIN);
+  assert.equal(await choose(at('')), PLAIN);
+  assert.equal(await choose(at('Account', KEY)), KEY);
+});
+
+test('a label never contains a value', async () => {
+  const page = await open(`<section><h3>Client secret</h3><div><span>${PLAIN}</span><code>x${PLAIN}</code></div></section>`);
+  assert.deepEqual((await page.run('return keys.values(document);')).map(({ label }) => label), ['client secret']);
+  assert.deepEqual(await page.run(`return ['access key id', 'client secret', 'personal access token'].map(KeyferryKeys.like);`), [false, false, false]);
+  assert.equal(await page.run(`return KeyferryKeys.like('4f2a-9b1c-77de-0a3f');`), true);
+});
+
+test('a key that is shown as dots is found', async () => {
+  const page = await open(`<label>Secret <input type=password readonly value="${PLAIN}"></label><input type=password value="x${PLAIN}">`);
+  assert.deepEqual((await page.run('return keys.values(document);')).map(({ value }) => value), [PLAIN]);
+});
+
 test('two secrets without a hint are not clear', async () => {
   const page = await open(`<div><h3>Secret one</h3><code>${PLAIN}</code></div><div><h3>Secret two</h3><code>x${PLAIN}</code></div>`);
   assert.equal(await page.run('return KeyferryKeys.choose(keys.values(document)) === undefined;'), true);

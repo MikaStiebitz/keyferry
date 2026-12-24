@@ -43,6 +43,22 @@ test('never anything that costs, deletes or publishes', async () => {
   assert.deepEqual(await page.run(`return KeyferryButtons.steps('dash.example.com').map(KeyferryButtons.label);`), []);
 });
 
+test('never anything that changes the account, whatever the page is about', async () => {
+  const bad = ['Leave team', 'Activate account', 'Enable live mode', 'Start free trial', 'Make public', 'Join workspace', 'Konto aktivieren', 'Something else'];
+  const page = await open(`<h1>API keys</h1>${bad.map((label) => `<button>${label}</button>`).join('')}<a href="https://%zz/">API keys</a><a href="/%E0%A4%A">API keys</a>`);
+  assert.deepEqual(await page.run('return KeyferryButtons.steps(location.hostname).map(KeyferryButtons.label);'), []);
+  const cards = await open('<h1>API keys</h1><button><b>Your own integration</b><p>For a server.</p></button><button role=tab>Server side</button>');
+  assert.deepEqual(await cards.run('return KeyferryButtons.steps(location.hostname).map(KeyferryButtons.label);'), ['Your own integration For a server.', 'Server side']);
+});
+
+test('"Create" alone means the key, "Create project" only if it is named', async () => {
+  const page = await open('<h1>API keys</h1><button>Create project</button>');
+  assert.equal(await name(page, 'creator()'), undefined);
+  assert.equal(await name(page, `creator(undefined, ['Create project', 'Next'])`), 'Create project');
+  assert.equal(await name(page, `creator(undefined, ['Next', 'Create project'])`), undefined);
+  assert.equal(await name(await open('<h1>API keys</h1><button>Create project</button><button>Create</button>'), 'creator()'), 'Create');
+});
+
 test('buttons that do not react yet are told apart', async () => {
   const page = await open('<h1>API keys</h1><button disabled>Create key</button>');
   assert.equal(await name(page, 'creator()'), undefined);

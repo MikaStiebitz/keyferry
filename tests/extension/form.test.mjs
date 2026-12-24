@@ -98,9 +98,32 @@ test('a page that does not react at once gets more time', async () => {
 test('what the human chooses stays', async () => {
   const page = await open(`<label>Access <select id=a><option>Read</option><option>Write</option></select></label><label>Name <input id=n></label>`, { Access: 'Write', Name: 'shop' });
   await page.run('await work();');
-  await page.run(`const a = document.getElementById('a'); a.value = 'Read'; KeyferryDom.refresh(document); pass({ touched: a }); await new Promise((r) => setTimeout(r, 500)); pass();`);
+  await page.run(`const a = document.getElementById('a'); a.value = 'Read'; KeyferryDom.refresh(document); form.touch(a); pass(); await new Promise((r) => setTimeout(r, 500)); pass();`);
   assert.deepEqual(await page.run(result), { ready: true, complete: false, rest: [], human: ['Access'] });
   assert.equal(await page.run(`return document.getElementById('a').value;`), 'Read');
+});
+
+test('only the field that the human used becomes theirs', async () => {
+  const page = await open(`<form><label id=la>Access <select id=a><option>Read</option><option>Write</option></select></label>
+    <label>Name <input id=n></label><p id=text>Some text</p><div id=box><div><input id=other placeholder=Else></div></div></form>`, { Access: 'Write', Name: 'shop' });
+  await page.run('await work();');
+  // The page sets a field back while the human clicks somewhere else.
+  await page.run(`for (const id of ['text', 'n', 'box']) form.touch(document.getElementById(id));
+    form.touch(document.querySelector('form'));
+    document.getElementById('a').value = 'Read'; await work();`);
+  assert.deepEqual(await page.run(result), { ready: true, complete: true, rest: [], human: [] });
+  await page.run(`form.touch(document.getElementById('la')); document.getElementById('a').value = 'Read'; await work();`);
+  assert.deepEqual((await page.run(result)).human, ['Access']);
+});
+
+test('a button that says "Read" is not set to "Read and write"', async () => {
+  const menu = (text) => `<label id=l>Permissions</label><button role=combobox aria-haspopup=listbox aria-expanded=false aria-labelledby=l aria-controls=o>${text}</button>
+    <div id=o role=listbox hidden><div role=option>Read</div><div role=option>Read and write</div><div role=option>Everything on this list</div></div>`;
+  for (const [shown, wanted, done] of [['Read', 'Read and write', false], ['Read and write', 'Read and write', true], ['Everything', 'Everything on this list', true]]) {
+    const page = await open(menu(shown), { Permissions: wanted });
+    await page.run('KeyferryDom.refresh(document); pass({ hold: true });');
+    assert.equal((await page.run(result)).ready, done, `${shown} / ${wanted}`);
+  }
 });
 
 test('a menu that the human has open is theirs', async () => {

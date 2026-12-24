@@ -111,44 +111,81 @@ async function answer(message, sender) {
     if (reply.request?.request_id !== open?.id) return { ok: true, request: null };
   }
   if (!reply.ok && /request is not open/i.test(reply.message ?? '')) return ENDED;
-  if (reply.ok && hostMessage.type === 'capture') await finish(sender.tab.id, CLOSE_DELAY);
-  if (reply.ok && hostMessage.type === 'cancel') await finish(sender.tab.id, 0);
+  // Some requests ask for more than one value.
+  if (reply.ok && hostMessage.type === 'capture' && !reply.next?.length) await finish(sender.tab.id, CLOSE_DELAY);
+  if (reply.ok && hostMessage.type === 'cancel') await finish(sender.tab.id, 0, true);
   return reply;
 }
 
 // What was done for a request: which buttons were pressed, and for which version of
 // the request the key was asked for. Survives new pages and an update.
-const PRESSES = 20;
+const PRESSES = 24;
 const CREATIONS = 3;
+const OPENINGS = 6;
 const RETURNS = 3;
 const ARRIVES = 10_000; // A page so soon after Keyferry pressed something is its doing.
-const FRESH = { pressed: [], presses: 0, created: [], granted: false, returns: 0, paths: [], until: 0 };
+const FRESH = {
+  pressed: [], presses: 0, created: [], openings: [], opened: null, seen: [], granted: null, stopped: false, partly: false,
+  prepared: 0, returns: 0, paths: [], until: 0,
+};
 let noting = Promise.resolve();
 const note = (id, change) => (noting = noting.catch(() => {}).then(async () => {
   if (!REQUEST_ID.test(id)) return false;
   const { progress } = await chrome.storage.local.get('progress');
   const next = change(progress?.id === id ? { ...FRESH, ...progress } : { ...FRESH, id });
   if (next) await chrome.storage.local.set({ progress: next });
-  return Boolean(next);
+  return next;
 }));
+const noted = async (id, change) => ({ ok: Boolean(await note(id, change)) });
+const prints = (list) => (Array.isArray(list) ? list : []).filter(Number.isInteger).slice(-300);
 
 const notes = {
   // Once for each version of a request, or a page that loads again makes a second key.
-  created: async ({ request_id: id, revision }) => ({
-    ok: await note(id, (now) => Number.isInteger(revision) && !now.created.includes(revision) && now.created.length < CREATIONS &&
-      { ...now, created: [...now.created, revision] }),
-  }),
-  // Without a label it was not a button that the agent named.
-  pressed: async ({ request_id: id, label }) => ({
-    ok: await note(id, (now) => typeof label === 'string' && now.presses < PRESSES &&
-      { ...now, presses: now.presses + 1, pressed: label ? [...now.pressed, label] : now.pressed, until: Date.now() + ARRIVES }),
-  }),
-  // The human wants Keyferry to do the rest of this one request.
-  granted: async ({ request_id: id }) => ({ ok: await note(id, (now) => ({ ...now, granted: true })) }),
+  created: ({ request_id: id, revision, seen }) => noted(id, (now) => Number.isInteger(revision) && !now.created.includes(revision) &&
+    now.created.length < CREATIONS && { ...now, created: [...now.created, revision], opened: null, seen: prints(seen) }),
+  // `name` is what the agent calls the button. Without it, it was Keyferry's own idea.
+  // A button that may create a key right away gets only one press, unless it turned out
+  // that it just opens the form: `opening` says which button it is.
+  pressed: async ({ request_id: id, revision, name, opening, path, load, url, seen }) => {
+    const at = Date.now();
+    const now = await note(id, (now) => {
+      if (now.presses >= PRESSES || typeof path !== 'string') return false;
+      const next = { ...now, presses: now.presses + 1, until: at + ARRIVES };
+      if (typeof opening === 'string') {
+        const key = `${revision} ${opening}`.slice(0, 400);
+        const before = now.openings.filter((entry) => entry.key === key);
+        if (now.openings.length >= OPENINGS || before.some(({ form }) => !form)) return false;
+        // The form is opened once more, and what was pressed in there begins again.
+        if (before.length) next.pressed = now.pressed.filter((entry) => entry.path !== path || entry.at <= before[0].at);
+        Object.assign(next, { openings: [...now.openings, { key, at, form: false }], opened: revision, seen: prints(seen) });
+      }
+      if (typeof name === 'string') next.pressed = [...next.pressed, { name: name.slice(0, 300), path, load, url, at }];
+      return next;
+    });
+    return { ok: Boolean(now), refused: !now, pressed: now ? now.pressed : undefined };
+  },
+  // The button was gone before it could be pressed.
+  missed: ({ request_id: id, name, opening }) => noted(id, (now) => ({
+    ...now,
+    pressed: typeof name === 'string' ? now.pressed.slice(0, -1) : now.pressed,
+    ...(typeof opening === 'string' && { openings: now.openings.slice(0, -1), opened: null }),
+  })),
+  // The human pressed a button that may show a key right away.
+  opened: ({ request_id: id, revision, seen }) => noted(id, (now) => ({ ...now, opened: revision, seen: prints(seen) })),
+  // Some of the values are saved, and the request goes on for the rest.
+  kept: ({ request_id: id, seen }) => noted(id, (now) => ({ ...now, partly: true, seen: prints(seen) })),
+  // It opened the form instead.
+  formed: ({ request_id: id }) => noted(id, (now) => ({
+    ...now, opened: null, openings: now.openings.map((entry, at, all) => (at === all.length - 1 ? { ...entry, form: true } : entry)),
+  })),
+  // The human wants Keyferry to do the rest of this one request, on this website.
+  granted: ({ request_id: id, revision, host }) => noted(id, (now) => ({ ...now, granted: { revision, host }, stopped: false })),
+  // Counts in every tab, and after a reload.
+  stopped: ({ request_id: id }) => noted(id, (now) => ({ ...now, granted: null, stopped: true })),
   // Where the page is now. Did Keyferry lead there, or the human?
   at: async ({ request_id: id, path, sign_in: signIn, arrived }) => {
     let strayed = false;
-    const ok = await note(id, (now) => {
+    const { ok } = await noted(id, (now) => {
       if (typeof path !== 'string') return false;
       // Signing in may lead anywhere afterwards.
       if (signIn === true) return { ...now, until: 0 };
@@ -162,8 +199,8 @@ const notes = {
   },
   // Back to the start, so the way there begins again.
   returned: async ({ request_id: id }) => ({
-    ok: await note(id, (now) => now.returns < RETURNS &&
-      { ...now, returns: now.returns + 1, pressed: [], until: Date.now() + ARRIVES }),
+    ok: Boolean(await note(id, (now) => now.returns < RETURNS &&
+      { ...now, returns: now.returns + 1, pressed: [], opened: null, until: Date.now() + ARRIVES })),
   }),
   // The copy buttons of the page. Only on a page of the open request.
   hook: async ({ request_id: id, name }, sender) => {
@@ -208,10 +245,15 @@ function hookCopies(name) {
 async function withState(message, reply) {
   if (message.type === 'current' && reply.request) {
     const { progress } = await chrome.storage.local.get('progress');
-    const mine = progress?.id === reply.request.request_id ? progress : undefined;
-    reply.request.created = mine?.created.includes(reply.request.revision) ?? false;
-    reply.request.pressed = mine?.pressed ?? [];
-    reply.request.granted = mine?.granted === true;
+    const mine = { ...FRESH, ...(progress?.id === reply.request.request_id && progress) };
+    Object.assign(reply.request, {
+      created: mine.created.includes(reply.request.revision),
+      pressed: mine.pressed, opened: mine.opened === reply.request.revision, seen: mine.seen, stopped: mine.stopped, partly: mine.partly,
+      granted: mine.granted?.host === reply.request.host,
+      // The agent changed the request after the human said yes.
+      changed: mine.granted?.revision !== reply.request.revision,
+      prepared: reply.request.prepared === true, prepared_load: mine.prepared,
+    });
   }
   return reply;
 }
@@ -225,9 +267,18 @@ async function isEveryday() {
 }
 
 async function hello() {
-  const reply = await native({ type: 'hello' });
+  const reply = await native({ type: 'hello', version: chrome.runtime.getManifest().version });
   if (reply.ok) await chrome.storage.local.set({ everyday: reply.everyday });
   return reply;
+}
+
+// Tells Keyferry that this Chrome can take requests, and takes the one that waits, for
+// example because this extension was just updated. Usually Keyferry opens the page.
+async function begin() {
+  if (!(await hello()).waiting) return;
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  const open = await chrome.runtime.getContexts({ contextTypes: ['TAB'], documentUrls: [OPEN_PAGE] });
+  if (!open.length && (await hello()).waiting) await chrome.tabs.create({ url: OPEN_PAGE });
 }
 
 // After an update of Keyferry, Chrome keeps running the old extension until it is
@@ -267,19 +318,21 @@ async function claim(tab) {
   if (!reply.ok) return reply;
   const before = await openRequest();
   const same = before?.id === reply.request_id ? before : undefined;
-  const open = (first) => chrome.storage.local.set({
+  const open = (first, taken = same?.taken) => chrome.storage.local.set({
     open: {
-      id: reply.request_id, url: reply.url, at: Date.now(), first,
+      id: reply.request_id, url: reply.url, at: Date.now(), first, taken,
       tabs: [...new Set([...(same?.tabs ?? []), first])], origins: same?.origins ?? [],
     },
   });
   const close = () => setTimeout(() => chrome.tabs.remove(tab).catch(() => {}), 100);
-  await note(reply.request_id, (now) => ({ ...now, until: Date.now() + 2 * ARRIVES }));
+  await note(reply.request_id, (now) => ({ ...now, until: Date.now() + 2 * ARRIVES, prepared: 0 }));
   // The agent has filled in the form in a tab of its own.
   const prepared = reply.prepared ? await preparedTab(reply.url, tab, same) : undefined;
   if (prepared) {
-    await open(prepared.id);
-    await note(reply.request_id, (now) => ({ ...now, paths: [...now.paths, new URL(prepared.url).pathname] }));
+    await open(prepared.id, prepared.id);
+    // Loaded again, the page has lost what the agent filled in.
+    const load = await chrome.scripting.executeScript({ target: { tabId: prepared.id }, func: () => performance.timeOrigin }).catch(() => []);
+    await note(reply.request_id, (now) => ({ ...now, paths: [...now.paths, new URL(prepared.url).pathname], prepared: load[0]?.result ?? 0 }));
     await front(prepared.id);
     await wake(prepared.id);
     close();
@@ -318,6 +371,8 @@ async function preparedTab(address, not, same) {
   return (await chrome.tabs.query({ url: 'https://*/*' }))
     .filter((tab) => tab.id !== not && bare(new URL(tab.url).hostname) === bare(wanted.hostname))
     .map((tab) => ({ tab, rank: alike(new URL(tab.url)), own: same?.tabs.includes(tab.id) ? 1 : 0 }))
+    // Any other page of the website is not the one with the form.
+    .filter(({ rank }) => rank > 0 || !wanted.pathname.replaceAll('/', ''))
     .sort((one, two) => two.rank - one.rank || one.own - two.own || (two.tab.lastAccessed ?? 0) - (one.tab.lastAccessed ?? 0))[0]?.tab;
 }
 
@@ -374,11 +429,12 @@ async function belongs(tab, origin) {
   return true;
 }
 
-// The page may still show the key, so it does not stay open.
-async function finish(tab, delay) {
+// The page may still show the key, so it does not stay open. A tab that was there before
+// the request stays if there is no key.
+async function finish(tab, delay, cancelled = false) {
   const open = await openRequest();
-  await chrome.storage.local.remove('open');
-  const tabs = new Set([tab, open?.first].filter(Boolean));
+  await chrome.storage.local.remove(['open', 'progress']);
+  const tabs = new Set([tab, open?.first].filter((id) => id && !(cancelled && id === open?.taken)));
   setTimeout(() => { for (const id of tabs) chrome.tabs.remove(id).catch(() => {}); }, delay);
 }
 
@@ -389,7 +445,7 @@ chrome.tabs.onRemoved.addListener(async (tab) => {
   if (open.tabs.length) {
     await chrome.storage.local.set({ open });
   } else {
-    await chrome.storage.local.remove('open');
+    await chrome.storage.local.remove(['open', 'progress']);
     await native({ type: 'cancel', request_id: open.id });
   }
 });
@@ -399,7 +455,7 @@ chrome.tabs.onReplaced.addListener(async (added, removed) => {
   const open = await openRequest();
   if (!open?.tabs.includes(removed)) return;
   const swap = (id) => (id === removed ? added : id);
-  await chrome.storage.local.set({ open: { ...open, first: swap(open.first), tabs: open.tabs.map(swap) } });
+  await chrome.storage.local.set({ open: { ...open, first: swap(open.first), taken: swap(open.taken), tabs: open.tabs.map(swap) } });
 });
 
 function originOf(url) {
@@ -423,13 +479,12 @@ chrome.downloads.onChanged.addListener(async ({ id, state }) => {
   if (!origin) return;
   const reply = await native({ type: 'file', request_id: open.id, origin, path: item.filename });
   if (!reply.ok) return;
-  await finish(open.first, CLOSE_DELAY);
+  if (!reply.next?.length) await finish(open.first, CLOSE_DELAY);
   await chrome.downloads.erase({ id });
 });
 
-// Tells Keyferry that this Chrome can take requests.
-chrome.runtime.onStartup.addListener(hello);
-chrome.runtime.onInstalled.addListener(hello);
+chrome.runtime.onStartup.addListener(begin);
+chrome.runtime.onInstalled.addListener(begin);
 // Runs whenever Chrome wakes this worker up.
 void reconnect();
 void look();

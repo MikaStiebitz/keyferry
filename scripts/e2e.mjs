@@ -22,8 +22,10 @@ function check(scenario, label, ok) {
   if (!ok) failures += 1;
   console.log(`${ok ? '✓' : '✗'} [${scenario}] ${label}`);
 }
+// On a busy Mac everything takes longer: KEYFERRY_TEST_PATIENCE=4 waits four times as long.
+const PATIENCE = Number(process.env.KEYFERRY_TEST_PATIENCE) || 1;
 async function until(what, probe, ms = 12_000) {
-  const end = Date.now() + ms;
+  const end = Date.now() + ms * PATIENCE;
   for (;;) {
     const value = await probe();
     if (value) return value;
@@ -263,7 +265,7 @@ async function startStack(kind, tls, source) {
     cleaned = true;
     fs.chmodSync(base, 0o700);
     for (const child of children) child.kill('SIGTERM');
-    await Promise.all(children.map((c) => c.exitCode ?? c.signalCode ?? new Promise((r) => { c.once('exit', r); setTimeout(() => { c.kill('SIGKILL'); r(); }, 5000); })));
+    await Promise.all(children.map((c) => c.exitCode ?? c.signalCode ?? new Promise((r) => { c.once('exit', r); setTimeout(() => { c.kill('SIGKILL'); r(); }, 5000 * PATIENCE); })));
     const account = sha256(path.join(base, 'vault.bin')).slice(0, 32);
     try { execFileSync('/usr/bin/security', ['delete-generic-password', '-s', 'dev.keyferry.testing.master-key', '-a', account], { stdio: 'ignore' }); } catch { /* already gone */ }
     fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -320,11 +322,17 @@ function findLeaks(stack, scenario) {
   const scan = (name, data) => { if (needles.some((needle) => data.includes(needle))) hits.push(name); };
   scan('MCP transcript/daemon output', Buffer.from(stack.logs()));
   let files = 0;
-  for (const entry of fs.readdirSync(stack.base, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    const file = path.join(entry.parentPath, entry.name);
-    try { scan(path.relative(stack.base, file), fs.readFileSync(file)); files += 1; } catch (e) { if (e.code !== 'ENOENT') throw e; }
-  }
+  // Chrome still runs and deletes files of its own meanwhile.
+  const there = (read) => { try { return read(); } catch (e) { if (e.code !== 'ENOENT') throw e; return undefined; } };
+  const walk = (folder) => {
+    for (const entry of there(() => fs.readdirSync(folder, { withFileTypes: true })) ?? []) {
+      const file = path.join(folder, entry.name);
+      if (entry.isDirectory()) walk(file);
+      const data = entry.isFile() ? there(() => fs.readFileSync(file)) : undefined;
+      if (data) { scan(path.relative(stack.base, file), data); files += 1; }
+    }
+  };
+  walk(stack.base);
   check(scenario, `no token in plain text (${files} files, transcript, logs)${hits.length ? `: ${hits.join(', ')}` : ''}`, hits.length === 0);
 }
 const clean = (stack, step) => {
@@ -432,7 +440,7 @@ async function attach(stack, tab) {
   let id = 0;
   socket.onmessage = ({ data }) => { const reply = JSON.parse(data); replies.get(reply.id)?.(reply.result); };
   const call = (method, params = {}) => new Promise((resolve, reject) => {
-    setTimeout(() => reject(new Error(`no answer from the tab: ${method} ${params.expression ?? params.type ?? ''}`)), 10_000);
+    setTimeout(() => reject(new Error(`no answer from the tab: ${method} ${params.expression ?? params.type ?? ''}`)), 10_000 * PATIENCE);
     replies.set(++id, resolve);
     socket.send(JSON.stringify({ id, method, params }));
   });
@@ -530,7 +538,8 @@ scenarios.closed = async (stack) => {
 
 // The Chrome that the user browses with. The test starts one of its own, in a
 // home folder of its own, and adds the extension like the user does.
-async function everydayChrome(stack) {
+// `before` may change the extension in between.
+async function everydayChrome(stack, before) {
   const bridge = (request) => JSON.parse(execFileSync(stack.binary, ['raw-request'], { env: stack.env, input: JSON.stringify(request) }));
   const profile = path.join(stack.base, 'home/Library/Application Support/Google/Chrome');
   const opener = path.join(stack.base, 'open');
@@ -555,16 +564,27 @@ async function everydayChrome(stack) {
       waiting.get(message.id)?.(message);
     }
   });
-  const call = (method, params = {}) => new Promise((resolve, reject) => {
+  const call = (method, params = {}, sessionId = undefined) => new Promise((resolve, reject) => {
     const id = ++next;
     waiting.set(id, ({ result, error }) => (error ? reject(new Error(`${method}: ${error.message}`)) : resolve(result)));
-    chrome.stdio[3].write(`${JSON.stringify({ id, method, params })}\0`);
+    chrome.stdio[3].write(`${JSON.stringify({ id, method, params, sessionId })}\0`);
   });
+  // Nobody can add the extension without the developer mode, and Chrome turns the
+  // extension off when it loads itself again without it.
+  const { targetId: settings } = await call('Target.createTarget', { url: 'chrome://extensions' });
+  const { sessionId } = await call('Target.attachToTarget', { targetId: settings, flatten: true });
+  await until('developer mode', async () => (await call('Runtime.evaluate', {
+    expression: `(async () => { const { developerPrivate: d } = chrome; if (!d) return false; await d.updateProfileConfiguration({ inDeveloperMode: true }); return (await d.getProfileConfiguration()).inDeveloperMode; })()`,
+    awaitPromise: true, returnByValue: true,
+  }, sessionId)).result.value === true);
+  await call('Target.closeTarget', { targetId: settings });
   const downloads = path.join(stack.base, 'home/Downloads');
   fs.mkdirSync(downloads, { recursive: true });
   await call('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads });
+  const updated = before?.(fs.realpathSync(on.extension));
   await call('Extensions.loadUnpacked', { path: fs.realpathSync(on.extension) });
   await until('extension says hello', () => bridge({ type: 'Browser' }).connected);
+  updated?.();
   const pages = async () => (await call('Target.getTargets')).targetInfos.filter(({ type }) => type === 'page');
   return { chrome, call, pages, downloads, bridge };
 }
@@ -669,6 +689,41 @@ scenarios.reload = async (stack) => {
   const listed = await waitFor(stack, id);
   check(kind, 'the open page can still save the key', listed.request.status === 'stored');
 };
+// Keyferry was updated while Chrome runs. The first request makes the extension load the
+// new version, which then takes the request. KEYFERRY_TEST_OLD can name the folder of a
+// real old version.
+scenarios.updated = async (stack) => {
+  const kind = 'updated';
+  let folder;
+  const { bridge, pages } = await everydayChrome(stack, (extension) => {
+    folder = extension;
+    const now = path.join(stack.base, 'extension-now');
+    fs.cpSync(extension, now, { recursive: true });
+    if (process.env.KEYFERRY_TEST_OLD) fs.cpSync(process.env.KEYFERRY_TEST_OLD, extension, { recursive: true });
+    else {
+      const change = (name, from, to) => {
+        const file = path.join(extension, name);
+        const text = fs.readFileSync(file, 'utf8');
+        if (!text.includes(from)) throw new Error(`${name} has changed`);
+        fs.writeFileSync(file, text.replace(from, to));
+      };
+      const { version } = JSON.parse(fs.readFileSync(path.join(extension, 'manifest.json'), 'utf8'));
+      change('manifest.json', `"${version}"`, '"0.1.0"');
+      change('background.js', ", version: chrome.runtime.getManifest().version }", ' }');
+    }
+    return () => { fs.cpSync(now, extension, { recursive: true }); };
+  });
+  bridge({ type: 'SetFullAuto', on: true });
+  const value = alnum(40);
+  stack.state.tokens.push(value);
+  stack.state.key = { copy: value };
+  const { request_id: id } = await stack.tool('request_secret', {
+    name: 'edge-key', url: `https://${SHOP}/profile/api-tokens`, fill: { 'Token name': 'shop', Access: 'Read' },
+  });
+  check(kind, 'the new version takes the request and stores the key', await ended(stack, id, 40_000) === 'stored' && await digest(stack, 'edge-key') === sha256(value));
+  check(kind, 'created once', stack.state.forms === 1 && fs.existsSync(folder));
+  await until('page closed', async () => !(await pages()).some(({ url }) => url.startsWith('https:') || url.startsWith('chrome-extension:')));
+};
 scenarios.everydayfile = async (stack) => {
   const kind = 'everydayfile';
   const { downloads } = await everydayChrome(stack);
@@ -754,7 +809,7 @@ async function choice(stack, auto) {
     return reply.request.page?.other_fields?.length && reply;
   }, 20_000);
   const [question] = open.page.other_fields;
-  check(kind, `the agent hears about the question after ${Math.round((Date.now() - begin) / 1000)} s`, Date.now() - begin < 15_000
+  check(kind, `the agent hears about the question after ${Math.round((Date.now() - begin) / 1000)} s`, Date.now() - begin < 15_000 * PATIENCE
     && question.name === 'choose how you will use this key' && question.open && question.options.length === 3);
   check(kind, 'nothing is chosen without the agent', stack.state.forms === undefined);
   await ask({ 'Key name': 'shop', 'Choose how you will use this key': 'Building your own integration' });
@@ -897,6 +952,111 @@ scenarios.pair = async (stack) => {
   check(kind, 'no second key was created', stack.state.forms === 1);
 };
 
+// The website shows only one of the two values at first.
+scenarios.partly = async (stack) => {
+  const kind = 'partly';
+  const { bridge, pages } = await everydayChrome(stack);
+  bridge({ type: 'SetFullAuto', on: true });
+  const [accessId, secret] = [alnum(32), alnum(48)].map((text) => `a1${text}`);
+  stack.state.tokens.push(accessId, secret);
+  stack.state.key = { id: accessId, secret, later: true };
+  const { request_id: id } = await stack.tool('request_secret', {
+    name: 'r2-secret', url: `https://${SHOP}/r2/tokens`, fill: { 'Token name': 'shop' }, take: 'Secret Access Key', also: { 'r2-id': 'Access Key ID' },
+  });
+  const open = await until('the first value', async () => {
+    const reply = await waitFor(stack, id);
+    return reply.secrets.some(({ name }) => name === 'r2-secret') && reply;
+  }, 30_000);
+  check(kind, 'the key does not wait for the rest', open.request.status === 'pending' && await digest(stack, 'r2-secret') === sha256(secret)
+    && !open.secrets.some(({ name }) => name === 'r2-id'));
+  const page = await attach(stack, (await tabOf(pages, '/r2/tokens')).targetId);
+  await page.front();
+  await page.click('#more');
+  check(kind, 'the rest follows under its own name', await ended(stack, id) === 'stored' && await digest(stack, 'r2-id') === sha256(accessId));
+  check(kind, 'no second key was created', stack.state.forms === 1);
+  page.close();
+};
+
+// The user closes the window with the form, and later loads the page again.
+scenarios.reopened = async (stack) => {
+  const kind = 'reopened';
+  const { bridge, pages } = await everydayChrome(stack);
+  bridge({ type: 'SetFullAuto', on: true });
+  const value = `sk_${'test'}_${alnum(40)}`;
+  stack.state.tokens.push(value);
+  stack.state.key = { show: value };
+  const ask = (fill) => stack.tool('request_secret', { name: 'pay-key', url: `https://${SHOP}/apikeys`, fill });
+  const { request_id: id } = await ask({ 'Key name': 'shop' });
+  const page = await attach(stack, (await tabOf(pages, '/apikeys')).targetId);
+  await until('question', async () => (await waitFor(stack, id)).request.page?.other_fields?.length, 20_000);
+  await page.front();
+  await page.click('#close');
+  await ask({ 'Key name': 'shop', 'Choose how you will use this key': 'Building your own integration' });
+  await until('the form is open again', () => page.run('state.opened === 2 && Boolean(state.use)'), 25_000);
+  await page.call('Page.reload');
+  check(kind, 'key stored', await ended(stack, id, 40_000) === 'stored' && await digest(stack, 'pay-key') === sha256(value));
+  const { form, visits } = stack.state;
+  check(kind, `one key ${JSON.stringify(form)}`, stack.state.forms === 1 && form.clicks === 1 && form.name === 'shop' && visits.filter((visit) => visit === '/apikeys').length === 2);
+  page.close();
+};
+
+// The page with the form of the agent is loaded again, so the form is empty.
+scenarios.unprepared = async (stack) => {
+  const kind = 'unprepared';
+  const { call, pages } = await everydayChrome(stack);
+  const value = alnum(40);
+  stack.state.tokens.push(value);
+  stack.state.key = { copy: value };
+  const { targetId } = await call('Target.createTarget', { url: `https://${SHOP}/profile/api-tokens` });
+  const page = await attach(stack, targetId);
+  const prepare = async () => {
+    await page.click('#n');
+    await page.call('Input.insertText', { text: 'by-agent' });
+    await page.click('[value=Edit]');
+    await page.click('#next');
+    await until('last page', () => page.run(`Boolean(document.getElementById('go'))`));
+  };
+  const ask = () => stack.tool('request_secret', { name: 'edge-key', url: `https://${SHOP}/profile/api-tokens`, prepared: true });
+  await prepare();
+  const { request_id: id } = await ask();
+  await until('the tab is taken over', async () => (await page.panel()).includes('Create key'));
+  await page.call('Page.reload');
+  const { request: open } = await until('the agent hears about it', async () => {
+    const reply = await waitFor(stack, id);
+    return reply.request.page?.state === 'not_prepared' && reply;
+  }, 30_000);
+  check(kind, 'the agent learns that the form is empty', open.next_step.includes('loaded again') && stack.state.forms === undefined);
+  await prepare();
+  await ask();
+  await page.press('Create key');
+  check(kind, 'key stored', await ended(stack, id) === 'stored' && await digest(stack, 'edge-key') === sha256(value));
+  check(kind, 'one key, with the form of the agent', stack.state.forms === 1 && stack.state.form.name === 'by-agent' && stack.state.form.access === 'Edit');
+  await until('tab closed', async () => !(await pages()).some(({ url }) => url.includes('/profile/api-tokens')));
+};
+
+// "Stop" counts until the user says something else.
+scenarios.stop = async (stack) => {
+  const kind = 'stop';
+  const { bridge, pages } = await everydayChrome(stack);
+  bridge({ type: 'SetFullAuto', on: true });
+  const value = alnum(40);
+  stack.state.tokens.push(value);
+  stack.state.key = { copy: value };
+  const { request_id: id } = await stack.tool('request_secret', {
+    name: 'edge-key', url: `https://${SHOP}/profile/api-tokens`, fill: { 'Token name': 'shop', Access: 'Read' },
+  });
+  const page = await attach(stack, (await tabOf(pages, '/profile/api-tokens')).targetId);
+  await page.front();
+  await page.press('Stop');
+  await sleep(1000);
+  await page.call('Page.reload');
+  await sleep(7000);
+  check(kind, 'nothing is created, also after a reload', stack.state.forms === undefined && (await page.panel()).includes('Create key for me'));
+  await page.press('Create key for me');
+  check(kind, 'one click and it goes on', await ended(stack, id) === 'stored' && await digest(stack, 'edge-key') === sha256(value) && stack.state.forms === 1);
+  page.close();
+};
+
 // Cancelling takes two clicks, and then really cancels.
 scenarios.cancel = async (stack) => {
   const kind = 'cancel';
@@ -970,7 +1130,7 @@ async function runScenario(name, tls, source) {
     const stack = await startStack(name, tls, source);
     stack.kind = name;
     let timer;
-    const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('took too long')), 100_000); });
+    const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('took too long')), 100_000 * PATIENCE); });
     await Promise.race([scenarios[name](stack), late]).finally(() => clearTimeout(timer));
     findLeaks(stack, name);
     if (name === 'turbo') {

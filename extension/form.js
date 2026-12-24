@@ -22,6 +22,8 @@ globalThis.KeyferryForm = class KeyferryForm {
   // looked at now and then.
   static PAUSES = [400, 700, 1200, 2000, 3000];
   static REST = 8000;
+  // A change so soon after the human used a field was theirs.
+  static TOUCHED = 2500;
   // See KeyferryDom.press. The real click twice, because pages often wake up late.
   static WAYS = [0, 0, 1, 2, 0];
   static OPTION = '[role=option],[role=menuitemradio],[role=menuitemcheckbox],[role=listbox],[role=menu]';
@@ -55,10 +57,12 @@ globalThis.KeyferryForm = class KeyferryForm {
     for (const field of this.#fields) if (field.done) field.behind = true;
   }
 
-  // Back at the start: everything is to be done again.
-  startAgain() {
-    for (const field of this.#fields) Object.assign(field, { behind: false, done: false, human: false, check: undefined, chosen: undefined });
-    this.retry();
+  // The human used something on the page, right now. If a field changes soon after, that
+  // was them. Later the element can be gone, or its menu closed.
+  touch(target) {
+    for (const field of this.#fields) {
+      if (field.element?.isConnected && KeyferryForm.#by(target, field.element)) field.touchedAt = Date.now();
+    }
   }
 
   // Nothing was named, so nothing can be missing.
@@ -89,10 +93,9 @@ globalThis.KeyferryForm = class KeyferryForm {
     return at && (KeyferryDom.closest(at, KeyferryForm.AROUND) ?? KeyferryDom.closest(at, 'form'));
   }
 
-  // Compares and does what comes next. `touched` is what the human used just now.
-  // `hold` only looks. Returns whether anything changed, and whether to look again
-  // soon.
-  run(root, { touched, hold = false, hidden = false } = {}) {
+  // Compares and does what comes next. `hold` only looks. Returns whether anything
+  // changed, and whether to look again soon.
+  run(root, { hold = false, hidden = false } = {}) {
     let changed = false;
     let again = false;
     if (this.empty) return { changed, again };
@@ -111,7 +114,7 @@ globalThis.KeyferryForm = class KeyferryForm {
         continue;
       }
       if (field.human) continue;
-      if (field.done && seen.element && KeyferryForm.#by(touched, seen.element)) {
+      if (field.done && seen.element && now - (field.touchedAt ?? 0) < KeyferryForm.TOUCHED) {
         Object.assign(field, { done: false, human: true });
         changed = true;
         continue;
@@ -146,12 +149,13 @@ globalThis.KeyferryForm = class KeyferryForm {
     return { changed, again };
   }
 
-  // Whether what the human used belongs to this field. Lists often are elsewhere on
-  // the page, or gone once something was chosen.
+  // Whether what the human used belongs to this field. The list of a menu often is
+  // elsewhere on the page. A box around the field counts if it holds nothing else.
   static #by(touched, element) {
-    if (!touched) return false;
-    return !touched.isConnected || Boolean(KeyferryDom.closest(touched, KeyferryForm.OPTION)) || element.contains(touched) ||
-      [...(element.labels ?? [])].some((label) => label.contains(touched)) || (touched !== element && touched.matches('label,span,div') && touched.contains(element));
+    if (KeyferryDom.holds(element, touched) || [...(element.labels ?? [])].some((label) => KeyferryDom.holds(label, touched))) return true;
+    if (KeyferryDom.closest(touched, KeyferryForm.OPTION)) return element.getAttribute('aria-expanded') === 'true';
+    return touched.matches?.('label,span,div') && touched.contains(element) &&
+      [...touched.querySelectorAll(`${KeyferryForm.CONTROLS},${KeyferryForm.ITEMS},${KeyferryForm.MENUS},button`)].every((other) => element.contains(other));
   }
 
   // Lists that take a chosen entry out show it next to them.
@@ -506,7 +510,12 @@ globalThis.KeyferryForm = class KeyferryForm {
       return KeyferryDom.plain(copy.textContent);
     };
     // The button may show only the first words of an entry.
-    const says = (name) => { const now = text(); return now !== '' && (now === name || (now.length > 3 && name.startsWith(`${now} `))); };
+    // But "Read" is not "Read and write".
+    const more = (rest) => /[&+,/]/.test(rest) || KeyferryForm.words(rest).some((word) => KeyferryForm.TRICKY.test(word) || /^(and|or|und|oder|plus)$/.test(word));
+    const says = (name) => {
+      const now = text();
+      return now !== '' && (now === name || (now.length > 3 && name.startsWith(`${now} `) && !more(name.slice(now.length))));
+    };
     return {
       box: menu,
       names: KeyferryForm.names(menu),

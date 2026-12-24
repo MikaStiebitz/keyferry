@@ -20,12 +20,12 @@
   const UUID = /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/;
   const SHOWN = 4;
   const COUNTDOWN = 3;
+  const CHANGED = 10; // More time to look if the request is no longer what the human saw.
   const SETTLE = 400;
   const LOAD_LIMIT = 6000;
   const TICK = 1000;
   const ASK_EVERY = 3; // Ticks between two looks at the request.
   const HOLD = 1200; // The human has the page for so long after a click or a key.
-  const TOUCHED = 2500; // A change so soon after a click was the human's.
   const QUIET = 2000; // Nothing has changed for so long: this is as far as it gets.
   const SLEEPS = 8000; // Unseen and unfinished for so long: it needs to be in front.
   const STRAYED = 4000; // Then Keyferry goes back to where the key is made.
@@ -34,6 +34,16 @@
   const UNDECIDED = 8000; // No answer to whether to cancel means no.
   const HUNT_AFTER = 1500;
   const HUNT_EVERY = 2500;
+  const STEADY = 600; // A page that is still being drawn shows other values.
+  const ARRIVES = 10_000; // As in background.js.
+  const COPIES = 1500; // How long a copy button may take, usually.
+  const COPIES_LATE = 15_000; // A website may ask its server first.
+  const COPY_PRESSES = 24;
+  // What a browser says about a field, without the value that it may quote.
+  const PROBLEMS = {
+    valueMissing: 'must be filled in', typeMismatch: 'has the wrong format', patternMismatch: 'has the wrong format',
+    tooLong: 'is too long', tooShort: 'is too short', rangeUnderflow: 'is too small', rangeOverflow: 'is too large',
+  };
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const send = async (message) => {
@@ -69,17 +79,18 @@
     let over = false;
     let busy = false; // A question or a result is on the panel.
     let loaded = false; // Before that, many websites do not notice what is entered.
-    let stopped = false; // The human stopped full auto.
+    let stopped = request.stopped === true; // The human wants to do the rest.
     let created = request.created === true; // On this page or the one before.
     let createdAt = Date.now();
-    let opened = false; // A button was pressed that may show a key right away.
-    let agreed = true; // Nothing to answer, or a question after the button was answered.
+    let opened = request.opened === true; // A button was pressed that may show a key right away.
+    let asked; // { window, button } that the key was asked for with, until a last question is answered.
     let counting = false;
     let changes = true; // Since the last report.
     let reported;
     let last; // State of the last report.
     let shown; // What the panel says.
     let progress = Date.now();
+    let partly = request.partly === true; // Some of the values are saved, and the request goes on.
     let several; // Labels of the values, if it is not clear which one is the key.
     let issuer;
     let place; // The path that was looked at last.
@@ -87,27 +98,35 @@
     let arrived = false; // The form was on this page.
     let hiddenSince = document.hidden ? Date.now() : undefined;
     let huntedAt = 0;
-    let taking; // Gets what a copy button of the page copies, instead of the clipboard.
+    let steady = { of: '', at: 0 }; // The new values, and since when they are the same.
+    let outstanding = []; // Copy buttons that Keyferry pressed and that have not copied yet.
+    const copies = new Map(); // What came from them, with its label.
     let ignored = new Set(); // Questions of the page that the agent knows about.
     const old = new Set(); // Keys that were there before.
-    const seenCopies = new WeakSet();
-    const tried = new Set(); // Buttons that Keyferry pressed on its own idea.
+    const before = new Set(request.seen); // The same for the page where the button was.
+    const isOld = (value) => old.has(value) || before.has(Keys.print(value));
+    const seen = () => [...new Set([...before, ...[...old].map(Keys.print)])];
+    const copyPresses = new WeakMap();
+    let copiesLeft = COPY_PRESSES;
+    const tried = new Set(); // Buttons that Keyferry pressed on its own idea, or may not press.
 
     // Without the human: full auto, or they clicked "Create key for me".
     const auto = () => !stopped && (request.auto === true || request.granted === true);
     const quiet = () => Date.now() - progress;
+    // The page is still the one that the agent has filled in.
+    const prepared = () => request.prepared && request.prepared_load === performance.timeOrigin;
 
     // --- The human ---------------------------------------------------------------
 
     let touchedAt = 0;
-    let touched;
     let interrupted = false;
     const idle = () => Date.now() - touchedAt;
     const touch = (event) => {
       if (!event.isTrusted || panel.contains(event.target)) return;
       touchedAt = Date.now();
-      touched = event.composedPath()[0];
       interrupted = true;
+      // Who scrolls has not changed anything.
+      if (event.type !== 'wheel') form.touch(event.composedPath()[0]);
     };
     const listeners = new AbortController();
     const listen = (target, type, action, capture = true) =>
@@ -123,9 +142,12 @@
       if (!button || !Buttons.creators().includes(button)) return;
       remember();
       // A first "New key" often only opens the form.
-      if (form.here || (request.prepared && form.empty)) void submitted();
-      else opened = true;
-      createdAt = Date.now();
+      if (form.here || (prepared() && form.empty)) void submitted(button);
+      else {
+        opened = true;
+        createdAt = Date.now();
+        void send({ type: 'opened', request_id: request.request_id, revision: request.revision, seen: seen() });
+      }
     });
 
     // --- Looking at the page -------------------------------------------------------
@@ -187,20 +209,26 @@
         return void end('This request has ended', 'If this page still shows the key, add it in the Keyferry app (⌘N).');
       }
       const corrected = next.revision !== request.revision;
-      const granted = request.granted;
+      const values = JSON.stringify([request.name, request.take, request.also]) !== JSON.stringify([next.name, next.take, next.also]);
+      if (deciding) Object.assign(next, { granted: request.granted, changed: request.changed, stopped });
       request = next;
-      request.granted ||= granted;
+      stopped = next.stopped;
+      if (corrected || values) {
+        several = undefined;
+        reported = undefined;
+        last = undefined;
+        shown = undefined;
+        changes = true;
+        huntedAt = 0;
+      }
       if (!corrected) return;
       form.update(onHost() ? next.fill : {});
       ignored = new Set(unanswered());
-      several = undefined;
       tried.clear();
-      reported = undefined;
-      last = undefined;
-      created = next.created === true;
+      created = next.created;
+      opened = next.opened;
+      asked = undefined;
       progress = Date.now();
-      shown = undefined;
-      changes = true;
       if (!busy) update();
     }
 
@@ -213,7 +241,7 @@
         form.retry();
       }
       const { changed, again } = loaded
-        ? form.run(document, { touched: idle() < TOUCHED ? touched : undefined, hold, hidden: document.hidden })
+        ? form.run(document, { hold, hidden: document.hidden })
         : { changed: false, again: false };
       if (hold) look(HOLD - idle() + 50);
       else if (again) look(300);
@@ -221,34 +249,42 @@
       if (location.origin === APPLE) void tellIssuer();
       if (loaded) void where();
 
+      if (opened && form.here) {
+        // It did not create a key, it only opened the form.
+        opened = false;
+        tried.clear();
+        void send({ type: 'formed', request_id: request.request_id });
+      }
       const found = keys.shaped(document);
       if (created || opened) {
         if (find(found)) return;
       } else {
-        found.forEach((key) => old.add(key));
-        Buttons.copies().forEach((button) => seenCopies.add(button));
+        remember(found);
       }
       if (auto() && loaded && !hold && !again && onHost()) {
-        if (created) agree();
+        if (created) void agree();
         else if (step()) return;
       }
       if (!counting) ask(found);
     }
 
     // What is on the page now is not the new key.
-    function remember() {
-      keys.shaped(document).forEach((key) => old.add(key));
+    function remember(found = keys.shaped(document)) {
+      found.forEach((key) => old.add(key));
       keys.values(document).forEach(({ value }) => old.add(value));
-      Buttons.copies().forEach((button) => seenCopies.add(button));
+      Buttons.copies().forEach((button) => copyPresses.set(button, 2));
     }
 
     // --- The way to the key ----------------------------------------------------------
 
     const creator = (fits) => Buttons.creator(form.scope, [...(request.press ?? [])].reverse(), fits);
 
-    // What the agent named and what has not been pressed yet.
+    // What the agent named and what has not been pressed yet. Somebody who loads the page
+    // again is back at its start. A page that came right after the press belongs to it.
     function remaining() {
-      const done = [...(request.pressed ?? [])];
+      const start = performance.timeOrigin;
+      const done = request.pressed.filter(({ path, load, url, at }) => url === request.url &&
+        (path !== location.pathname || load === start || start - at < ARRIVES)).map(({ name }) => name);
       return (request.press ?? []).filter((name) => {
         const at = done.indexOf(name);
         if (at >= 0) done.splice(at, 1);
@@ -272,19 +308,23 @@
     // cards, or a field that must not stay empty.
     // An agent that named no field at all has to see what there is first.
     const unanswered = () => (onHost() ? form.describe(document).other_fields.filter(({ open }) => open || form.empty).map(({ name }) => name) : []);
-    const questions = () => (request.prepared ? [] : unanswered().filter((name) => !ignored.has(name)));
+    const questions = () => (prepared() ? [] : unanswered().filter((name) => !ignored.has(name)));
 
     // Whether the button for the key may be pressed: everything the agent asked for is
     // set. Without any field it must have named the button, or have filled in the form.
     function complete(button) {
       if (!button) return false;
       const byName = (request.press ?? []).some((name) => Buttons.named([button], name).length);
-      if (form.empty ? !request.prepared && !opened : !form.ready) return false;
-      return byName || request.prepared || questions().length === 0;
+      if (form.empty ? !prepared() && !opened : !form.ready) return false;
+      return byName || prepared() || questions().length === 0;
     }
+
+    // The agent says that it filled in the form, but not on this page.
+    const unprepared = () => request.prepared && form.empty && !prepared();
 
     // Goes one step on, if it is clear which one. Says whether it did.
     function step() {
+      if (unprepared()) return false;
       const create = creator();
       const next = nextNamed();
       const turn = next && next.button !== create;
@@ -295,35 +335,52 @@
       if (signIn()) return false;
       if (turn || (next && !form.here)) {
         // A field that is on this page comes first.
-        if (form.missingHere) return false;
-        void press(next.name, next.button, true);
+        if (form.missingHere || tried.has(mark(next.button))) return false;
+        void press(next.name, next.button);
         return true;
       }
       // Without a hint: only what is obvious, and only once.
       if (form.empty || quiet() < 1200) return false;
       const button = !form.here && !form.ready ? create : form.missingHere || questions().length ? undefined : Buttons.onward(form.scope);
-      const name = button && Buttons.label(button);
-      if (!name || tried.has(name + location.pathname + form.rest.length)) return false;
-      tried.add(name + location.pathname + form.rest.length);
-      void press(name, button, false);
+      if (!button || tried.has(mark(button))) return false;
+      if (!Buttons.creates(button)) tried.add(mark(button));
+      void press(undefined, button);
       return true;
     }
 
-    async function press(name, button, asked) {
+    const mark = (button) => [Buttons.label(button), location.pathname, form.rest.length].join('|');
+
+    // `name` is what the agent calls the button.
+    async function press(name, button) {
       busy = true;
       progress = Date.now();
       remember();
-      const { ok } = await send({ type: 'pressed', request_id: request.request_id, label: asked ? name : '' });
-      if (ok && auto() && !over && button.isConnected) {
-        if (asked) request.pressed = [...(request.pressed ?? []), name];
-        const label = Buttons.label(button);
-        if (Buttons.KEY.test(label) && (Buttons.CREATE.test(label) || Buttons.ADD.test(label))) {
-          opened = true;
-          createdAt = Date.now();
+      const { request_id, revision, url } = request;
+      // This may create a key at once, or only open the form.
+      const opening = Buttons.creates(button) ? [Buttons.label(button), location.pathname, Boolean(Buttons.top())].join('|') : undefined;
+      const { ok, refused, pressed } = await send({
+        type: 'pressed', request_id, revision, url, name, opening, path: location.pathname, load: performance.timeOrigin, seen: seen(),
+      });
+      if (refused) tried.add(mark(button));
+      if (ok) {
+        if (!button.isConnected) {
+          // The page has drawn it again in the meantime.
+          Dom.refresh(document);
+          const again = Buttons.named(Buttons.steps(request.host), Buttons.label(button) || name);
+          button = again.length === 1 ? again[0] : undefined;
         }
-        form.goOn();
-        Dom.press(button);
-        await sleep(SETTLE);
+        if (button && auto() && !over && revision === request.revision) {
+          request.pressed = pressed;
+          if (opening) {
+            opened = true;
+            createdAt = Date.now();
+          }
+          form.goOn();
+          Dom.press(button);
+          await sleep(SETTLE);
+        } else {
+          await send({ type: 'missed', request_id, name, opening });
+        }
       }
       progress = Date.now();
       busy = false;
@@ -331,12 +388,26 @@
     }
 
     // Remembered outside of this page, so a reload does not create a second key.
-    async function submitted() {
+    async function submitted(button) {
       created = true;
+      opened = false;
       createdAt = Date.now();
-      agreed = false;
+      asked = { window: Buttons.top(), button };
       huntedAt = 0;
-      return (await send({ type: 'created', request_id: request.request_id, revision: request.revision })).ok;
+      return (await send({ type: 'created', request_id: request.request_id, revision: request.revision, seen: seen() })).ok;
+    }
+
+    // What the human decided counts at once, and in every tab as soon as it is noted.
+    let deciding = 0;
+    async function decide(message) {
+      deciding += 1;
+      await send({ request_id: request.request_id, ...message });
+      deciding -= 1;
+    }
+    function halt() {
+      stopped = true;
+      request.granted = false;
+      void decide({ type: 'stopped' });
     }
 
     async function createKey(count = COUNTDOWN) {
@@ -345,14 +416,19 @@
       busy = true;
       shown = undefined;
       const { revision } = request;
-      const halt = () => { stopped = true; };
+      const changed = !request.auto && request.changed === true;
+      if (changed) count = CHANGED;
       for (let left = count; left > 0 && !stopped && !over && revision === request.revision;) {
         // While the human does something on the page, it waits for them.
         const wait = idle() < HOLD;
         if (wait) left = count;
+        // What the human changes now stays that way.
+        Dom.refresh(document);
+        form.run(document, { hold: true });
         panel.show({
           title: wait ? 'Waiting for you …' : `Creating the key in ${left} …`,
-          lines: wait ? ['Keyferry goes on as soon as you are done on the page.'] : [],
+          lines: wait ? ['Keyferry goes on as soon as you are done on the page.']
+            : changed ? ['Your AI has changed its request since you clicked. Check the form.'] : [],
           fields: form.list,
           buttons: [['Stop', halt]],
         });
@@ -367,7 +443,7 @@
       const button = creator();
       if (!stopped && revision === request.revision && complete(button)) {
         remember();
-        if (await submitted()) button.click();
+        if (await submitted(button)) button.click();
       }
       progress = Date.now();
       update();
@@ -376,20 +452,23 @@
     // The one click of somebody who has not turned on full auto.
     async function grant() {
       stopped = false;
-      request.granted = true;
+      Object.assign(request, { granted: true, changed: false });
       progress = 0;
-      await send({ type: 'granted', request_id: request.request_id });
+      await decide({ type: 'granted', revision: request.revision, host: request.host });
       if (complete(creator())) void createKey(0);
       else update();
     }
 
-    // Some websites ask once more in a window of their own.
+    // Some websites ask once more in a window of their own. A window that shows
+    // something, or that has a button for another key, is not that question.
     function agree() {
       const window = Buttons.top();
-      if (agreed || !window || signIn()) return;
-      const found = window.querySelector('input:not([type=hidden]),textarea,select') ? [] : Buttons.creators(window);
-      if (found.length !== 1) return;
-      agreed = true;
+      if (!asked || !window || window === asked.window || Date.now() - createdAt < SETTLE || signIn()) return;
+      if (Dom.all(window, 'input:not([type=hidden]),textarea,select').length || keys.values(window).length ||
+        Buttons.copies().some((button) => Dom.holds(window, button))) return;
+      const found = Buttons.creators(window);
+      if (found.length !== 1 || found[0] === asked.button || /\b(another|add|new|more|neue[rsn]?|weitere[rsn]?)\b/i.test(Buttons.label(found[0]))) return;
+      asked = undefined;
       found[0].click();
     }
 
@@ -412,13 +491,20 @@
 
     // --- What the agent learns ----------------------------------------------------
 
+    // Not a field that shows the new key as dots.
     const signIn = () => (created || form.empty || !form.found) &&
-      Dom.all(document, 'input[type=password],input[autocomplete=one-time-code]').some(Dom.visible);
+      Dom.all(document, 'input[type=password],input[autocomplete=one-time-code]').some((field) =>
+        Dom.visible(field) && !field.readOnly && !field.disabled && !copyable(field));
+    const copyable = (field) => {
+      const around = Dom.parent(Dom.parent(field) ?? field);
+      return Boolean(around) && Buttons.copies().some((button) => Dom.holds(around, button));
+    };
 
     function state() {
       if (!onHost()) return 'elsewhere';
       if (signIn()) return 'sign_in';
       if (several) return 'several_keys';
+      if (!created && !opened && unprepared()) return loaded ? 'not_prepared' : undefined;
       if (created) {
         const since = Date.now() - createdAt;
         if (since > ANSWER && form.here && creator()) return 'not_accepted';
@@ -448,35 +534,59 @@
         page.set_by_user = form.human;
         page.messages = messages(now === 'not_accepted' ? form.scope : document);
       }
-      const text = JSON.stringify(page);
+      const text = JSON.stringify(scrubbed(page));
       if (text === reported) return;
       reported = text;
-      const reply = await send({ type: 'report', request_id: request.request_id, page });
+      const reply = await send({ type: 'report', request_id: request.request_id, page: JSON.parse(text) });
       if (!reply.ok) {
         reported = undefined;
         changes = true;
       }
     }
 
+    // Whatever a website puts into its labels: nothing that could be a key gets out.
+    function scrubbed(page) {
+      const values = [...new Set([...keys.shaped(document), ...keys.values(document).map(({ value }) => value), ...copies.keys()])];
+      const clean = (part) => {
+        if (typeof part === 'string') return values.reduce((text, value) => text.replaceAll(value, '…'), part);
+        if (Array.isArray(part)) return part.map(clean);
+        return part && typeof part === 'object' ? Object.fromEntries(Object.entries(part).map(([key, entry]) => [key, clean(entry)])) : part;
+      };
+      return clean(page);
+    }
+
     function messages(root) {
       if (!root) return [];
-      const invalid = Dom.all(root, '[aria-invalid=true],input:invalid,select:invalid,textarea:invalid').filter((field) => !field.matches('fieldset,form'));
+      const invalid = Dom.all(root, '[aria-invalid=true],input:invalid,select:invalid,textarea:invalid').filter((field) => !field.matches('fieldset,form,[type=password]'));
       const described = invalid.flatMap((field) => [...Form.byIds(field, 'aria-describedby'), ...Form.byIds(field, 'aria-errormessage')]);
       const alerts = Dom.all(root, '[role=alert],[aria-live=assertive]');
-      return [...new Set([
-        ...invalid.map((field) => [Form.names(field)[0], field.validationMessage].filter(Boolean).join(': ')),
-        ...[...described, ...alerts].filter((node) => node.checkVisibility()).map((node) => node.innerText.trim()),
-      ])].filter(Boolean).slice(0, 5);
+      // A website may quote what somebody typed. The agent knows only its own values.
+      const known = Object.values(request.fill ?? {});
+      const typed = Dom.all(document, 'input,textarea').map((field) => field.value.trim()).filter((value) => value.length > 2 && !known.includes(value));
+      const clean = (text) => typed.reduce((rest, value) => rest.replaceAll(value, '…'), text.trim());
+      const problem = (field) => PROBLEMS[Object.keys(PROBLEMS).find((name) => field.validity?.[name])] ??
+        ((field.validity?.customError && clean(field.validationMessage)) || 'is not accepted');
+      const said = [...described, ...alerts].filter((node) => node.checkVisibility()).map((node) => clean(node.innerText));
+      return [...new Set([...invalid.map((field) => [Form.names(field)[0], problem(field)].filter(Boolean).join(': ')), ...said])].filter(Boolean).slice(0, 5);
     }
 
     // --- The key --------------------------------------------------------------------
 
-    // After the button was pressed. Says whether there is something to save.
+    // After the button was pressed. Says whether there is something to save. On another
+    // website, the human has to say so.
     function find(shaped) {
+      if (!loaded || !onHost()) return false;
       const since = Date.now() - createdAt;
-      const found = keys.values(document).filter(({ value }) => keys.known(value));
-      const fresh = shaped.filter((value) => !old.has(value)).map((value) => ({ value, label: found.find((entry) => entry.value === value)?.label ?? '' }));
-      if (fresh.length) return settle(fresh, since);
+      const found = keys.values(document);
+      const fresh = shaped.filter((value) => !isOld(value))
+        .map((value) => ({ value, sure: true, label: found.find((entry) => entry.value === value)?.label ?? '' }));
+      if (fresh.length) {
+        const of = fresh.map(({ value }) => value).join('\n');
+        if (steady.of !== of) steady = { of, at: Date.now() };
+        if (Date.now() - steady.at >= STEADY) return settle(fresh, since);
+        look(STEADY);
+        return true;
+      }
       if (since < HUNT_AFTER || Date.now() - huntedAt < HUNT_EVERY || idle() < HOLD || signIn()) return false;
       huntedAt = Date.now();
       void hunt(since);
@@ -487,29 +597,54 @@
     // random where a key would be.
     async function hunt(since) {
       busy = true;
-      const found = [];
-      for (const button of Buttons.copies().filter((entry) => !seenCopies.has(entry)).slice(0, 6)) {
-        const value = (await copied(button))?.trim();
-        if (value && keys.likely(value) && !old.has(value)) found.push({ value, label: Keys.label(button) });
+      const buttons = Buttons.copies().filter((button) => (copyPresses.get(button) ?? 0) < 2 && !outstanding.some((entry) => entry.button === button));
+      for (const button of buttons.slice(0, 6)) {
+        Dom.refresh(document);
+        // The page shows the key by now.
+        if (copiesLeft <= 0 || idle() < HOLD || over || keys.shaped(document).some((value) => !isOld(value))) break;
+        copiesLeft -= 1;
+        await copied(button);
       }
-      for (const entry of keys.values(document)) if (!old.has(entry.value)) found.push(entry);
+      const found = [...copies].map(([value, label]) => ({ value, label }));
+      for (const entry of keys.values(document)) found.push(entry);
+      const fresh = found.filter(({ value }) => !isOld(value)).map((entry) => ({ ...entry, sure: keys.known(entry.value) }));
       busy = false;
       if (over) return;
-      if (!found.length || !settle(found, since)) ask();
+      if ((!fresh.length && !partly) || !settle(fresh, since)) ask();
     }
 
+    // Presses a copy button. What it copies may come late, so it is waited for longer
+    // than this takes, and does not get to the clipboard then either.
     async function copied(button) {
-      let value;
-      taking = (text) => { value ??= text; };
+      const entry = { button, label: Keys.label(button), until: Date.now() + COPIES_LATE };
+      outstanding.push(entry);
+      copyPresses.set(button, (copyPresses.get(button) ?? 0) + 1);
       button.click();
-      for (let round = 0; round < 8 && value === undefined; round += 1) await sleep(50);
-      taking = undefined;
-      return value;
+      for (const end = Date.now() + COPIES; Date.now() < end && outstanding.includes(entry);) await sleep(50);
+    }
+
+    // Whether this was copied by a button that Keyferry pressed.
+    function intercepted(text) {
+      outstanding = outstanding.filter(({ until }) => Date.now() < until);
+      if (!outstanding.length) return false;
+      // Of several buttons, it is not clear which one this was, and so which ones are left.
+      if (outstanding.length > 1) outstanding.forEach((entry) => { entry.label = ''; });
+      const { button, label } = outstanding.shift();
+      copyPresses.set(button, 2);
+      const value = text.trim();
+      if (value && keys.likely(value) && !isOld(value)) {
+        copies.set(value, label);
+        huntedAt = 0;
+        look();
+      }
+      return true;
     }
 
     // Says whether it is clear what to save.
     function settle(found, since) {
-      const main = Keys.choose(found, request.take);
+      // What is still missing has a label. No other value will do.
+      const rest = partly && request.take ? Keys.named(found, request.take)?.value ?? keys.labelled(document, request.take) : undefined;
+      const main = partly && request.take ? rest && { value: rest } : Keys.choose(found, request.take);
       const also = {};
       const missing = [];
       for (const [name, label] of Object.entries(request.also ?? {})) {
@@ -517,12 +652,13 @@
         if (value && value !== main?.value) also[name] = value;
         else missing.push(label);
       }
-      if (main && !missing.length) {
+      // The page may still be drawing the rest. The key itself does not wait for ever: the
+      // request then goes on for what is missing.
+      if (main && (!missing.length || since > 4000)) {
         several = undefined;
         void save(main.value, { also });
         return true;
       }
-      // The page may still be drawing the rest.
       if (since < 4000) return false;
       several = [...new Set([...found.map(({ label }) => label || '(no label)'), ...keys.values(document).map(({ label }) => label)])].filter(Boolean);
       return false;
@@ -533,8 +669,7 @@
     function listenForCopies() {
       const name = `keyferry-${crypto.randomUUID()}`;
       const got = (text, event) => {
-        if (taking) {
-          taking(text);
+        if (idle() >= HOLD && intercepted(text)) {
           event.preventDefault();
           event.stopImmediatePropagation();
         } else if (idle() < HOLD) {
@@ -543,6 +678,7 @@
       };
       window.addEventListener(name, (event) => got(String(event.detail ?? ''), event), { signal: listeners.signal });
       window.addEventListener('copy', (event) => {
+        if (!event.isTrusted) return; // The page made it up.
         const field = event.composedPath()[0];
         const selected = typeof field?.selectionStart === 'number' ? field.value.slice(field.selectionStart, field.selectionEnd) : String(getSelection());
         got(selected, event);
@@ -553,8 +689,8 @@
     async function copiedByHuman(text) {
       if (over || busy || !text) return;
       await sleep(100); // The page finishes its own copying first.
-      const fresh = !old.has(text);
-      if (fresh && (created || opened) && keys.likely(text)) return void save(text, { copied: true });
+      const fresh = !isOld(text);
+      if (fresh && (created || opened) && onHost() && keys.likely(text)) return void save(text, { copied: true });
       if (!keys.known(text) && !(created && keys.likely(text))) return;
       busy = true;
       show({
@@ -564,6 +700,7 @@
       });
     }
 
+    const wantedLabels = () => [request.take, ...Object.values(request.also ?? {})].filter(Boolean);
     const back = () => { busy = false; shown = undefined; update(); };
     function show(content) {
       const text = JSON.stringify(content);
@@ -577,11 +714,12 @@
       const host = onHost();
       const button = host && !auto() && !created ? creator() : undefined;
       const working = auto() && !created && form.rest.length;
-      const offered = created || opened ? found.filter((key) => !old.has(key)) : found;
+      const offered = created || opened ? found.filter((key) => !isOld(key)) : found;
       const lines = [];
       if (!host) lines.push('Sign in if you have to. Keyferry goes on by itself afterwards.');
       else if (signIn()) lines.push('Please sign in or enter the code. Keyferry goes on by itself afterwards.');
       else if (offered.length) lines.push('Is it one of these? Your AI only gets the name.');
+      else if (partly) lines.push(`Still missing: ${wantedLabels().map((label) => `“${label}”`).join(' and ')}. Copy it on this page, or let the page show it: Keyferry saves it, too.`);
       else if (created) lines.push('Keyferry saves the new key as soon as it appears. If nothing happens, copy the key on this page: that saves it, too.');
       else if (working) lines.push('Keyferry fills in the form. What it cannot answer, your AI is asked.');
       else if (auto()) lines.push('Your AI is told what this page shows, and Keyferry goes on by itself.');
@@ -628,7 +766,20 @@
       if (over) return;
       if (reply.ok) {
         if (fromClipboard) panel.emptyClipboard();
-        end(`Saved as ${[request.name, ...Object.keys(also)].join(' and ')}`, 'Your AI only knows the name. This page closes in a moment.');
+        const names = (reply.stored ?? [request.name, ...Object.keys(also)]).join(' and ');
+        if (reply.next?.length) {
+          // The request goes on for the rest, and asks for it under its own name.
+          hide();
+          [value, ...Object.values(also)].forEach((one) => { old.add(one); copies.delete(one); });
+          partly = true;
+          created = true;
+          createdAt = Date.now();
+          await send({ type: 'kept', request_id: request.request_id, seen: seen() });
+          busy = false;
+          await follow();
+          return void look();
+        }
+        end(`Saved as ${names}`, 'Your AI only knows the name. This page closes in a moment.');
         hide();
         // Many pages draw themselves again.
         new MutationObserver(hide).observe(document, { subtree: true, childList: true, characterData: true });

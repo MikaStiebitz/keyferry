@@ -25,6 +25,7 @@ export const sites = {
           card.onclick = () => { state.use = name; at('cards').querySelectorAll('button').forEach((one) => one.setAttribute('aria-pressed', one === card)); at('next').disabled = false; };
           at('cards').append(card);
         }
+        at('close').onclick = () => { at('window').innerHTML = ''; };
         at('next').onclick = () => soon(() => {
           show('<h2>Create a secret key</h2><label>Key name <input id="n" required></label><button id="go">Create</button>');
           at('go').onclick = async () => {
@@ -81,10 +82,12 @@ export const sites = {
       let clicks = 0;
       at('go').onclick = async () => {
         clicks += 1;
-        const { id, secret } = await key();
+        const { id, secret, later } = await key();
         await made({ clicks });
         at('go').remove(); at('n').parentElement.remove();
-        at('root').innerHTML = '<div><h3>Token value</h3><code>' + id.split('').reverse().join('') + '</code></div><div><h3>Access Key ID</h3><code>' + id + '</code></div><div><h3>Secret Access Key</h3><code>' + secret + '</code></div>';
+        const block = '<div><h3>Access Key ID</h3><code>' + id + '</code></div>';
+        at('root').innerHTML = '<div><h3>Token value</h3><code>' + id.split('').reverse().join('') + '</code></div>' + (later ? '<div id="more">Details</div>' : block) + '<div><h3>Secret Access Key</h3><code>' + secret + '</code></div>';
+        if (later) at('more').onclick = () => { at('more').outerHTML = block; };
       };
     </script>`,
 };

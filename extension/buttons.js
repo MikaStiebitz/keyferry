@@ -8,11 +8,13 @@ globalThis.KeyferryButtons = (() => {
   const CREATE = /\b(generate|create|issue|erstellen|erzeugen|generieren)\b/i;
   const ADD = /\b(add|new|hinzufügen|anlegen|neue[rsn]?)\b/i;
   const KEY = /\b(tokens?|(api|access|secret)?[ -]?keys?|secrets?|credentials?|schlüssel|apikeys?)\b/i;
+  // Without a word about keys, "Create" could be a project or a team.
+  const BARE = /^(create|generate|issue|erstellen|erzeugen|generieren)( (new|now|neu|jetzt))?$/i;
   // The one that goes on to the next page of a form.
   const ONWARD = /^(next|continue|proceed|review|weiter|fortfahren)\b/i;
   // Buttons on the way there, if the agent names them.
   const STEP = /\b(next|continue|proceed|review|weiter|fortfahren|advanced|erweitert|more|mehr|configure|select|choose|auswählen|custom|classic|granular|restricted|standard|template|api|developers?|settings|einstellungen|permissions?|berechtigungen|scopes?|get started|integrations?)\b/i;
-  const NEVER = /\b(delete|remove|revoke|cancel|pay|payment|billing|buy|order|purchase|checkout|transfer|upgrade|downgrade|subscribe|unsubscribe|invite|disable|deactivate|turn off|rotate|roll|regenerate|reset|publish|deploy|accept|agree|authorize|approve|grant|confirm|log ?out|sign ?out|disconnect|uninstall|archive|send|reveal|show|copy|export|anzeigen|kopieren|löschen|entfernen|widerrufen|abbrechen|bezahlen|kaufen|kündigen|deaktivieren|zurücksetzen|abmelden|zustimmen|akzeptieren|bestätigen)\b/i;
+  const NEVER = /\b(delete|remove|revoke|cancel|pay|payment|billing|buy|order|purchase|checkout|transfer|upgrade|downgrade|subscribe|unsubscribe|invite|disable|deactivate|turn off|rotate|roll|regenerate|reset|publish|deploy|accept|agree|authorize|approve|grant|confirm|log ?out|sign ?out|disconnect|uninstall|archive|send|share|reveal|show|copy|export|leave|activate|enable|trial|join|donate|make (it |this )?public|anzeigen|kopieren|löschen|entfernen|widerrufen|abbrechen|bezahlen|kaufen|kündigen|deaktivieren|zurücksetzen|abmelden|zustimmen|akzeptieren|bestätigen|verlassen|aktivieren|einschalten|beitreten|teilen|veröffentlichen|testversion|probeabo)(?![a-zäöüß])/i;
   const COPY = /^(copy|kopieren)$|^copy\b.*\b(clipboard|key|token|secret|value|password|id|credentials?)$|\bkopieren$/i;
   const COOKIES = /\b(cookies?|consent|datenschutz)\b/i;
   const REAL = 'button,input[type=submit],[role=button]';
@@ -47,13 +49,16 @@ globalThis.KeyferryButtons = (() => {
     return [...(area ?? document).querySelectorAll('h1,h2,h3,[role=heading]')].some((node) => KEY.test(node.textContent));
   }
 
-  function creators(root = document, fits = usable) {
+  // `last` is the last button that the agent named: then it means that one.
+  function creators(root = document, fits = usable, last = undefined) {
     const all = Dom.all(root, REAL).filter(fits);
-    const named = all.filter((button) => (CREATE.test(label(button)) || ADD.test(label(button))) && KEY.test(label(button)));
-    if (named.length) return named;
+    const clear = all.filter(creates);
+    if (clear.length) return clear;
     // Just "Create" will do where everything is about keys.
-    return aboutKeys() ? all.filter((button) => CREATE.test(label(button))) : [];
+    return aboutKeys() ? all.filter((button) => BARE.test(label(button)) || (CREATE.test(label(button)) && last && named([button], last).length)) : [];
   }
+
+  const creates = (button) => (CREATE.test(label(button)) || ADD.test(label(button))) && KEY.test(label(button));
 
   function named(elements, name) {
     const wanted = Dom.plain(name);
@@ -84,12 +89,27 @@ globalThis.KeyferryButtons = (() => {
       .filter((element) => hand(element) && !hand(element.parentElement ?? document.body) && !element.querySelector(`${PRESSABLE},input,select,textarea`));
   }
 
-  return {
-    ADD, CREATE, KEY, REAL, label, usable, aboutKeys, named, creators, top,
+  // A choice with a title and an explanation, or one of several tabs.
+  const choice = (button) => button.matches('[role=tab]') ||
+    globalThis.KeyferryForm.wording(button, '\n').split('\n').filter((line) => line.trim()).length > 1;
 
-    // The one button that creates the key, if that is clear.
+  // Whether a link stays on this website and leads to nothing that Keyferry never does.
+  function leads(link, host) {
+    try {
+      const url = new URL(link.href, location.href);
+      return url.protocol === 'https:' && bare(url.hostname) === bare(host) && !NEVER.test(words(decodeURI(url.pathname)));
+    } catch {
+      return false;
+    }
+  }
+
+  return {
+    REAL, label, usable, aboutKeys, named, creates, creators, top,
+
+    // The one button that creates the key, if that is clear. `names` are the buttons that
+    // the agent named, the last one first.
     creator(scope, names = [], fits = usable) {
-      const found = nearest((place) => creators(place, fits), scope);
+      const found = nearest((place) => creators(place, fits, names[0]), scope);
       if (found.length <= 1) return found[0];
       const hits = [...new Set(names.flatMap((name) => named(found, name)))];
       if (hits.length === 1) return hits[0];
@@ -109,11 +129,11 @@ globalThis.KeyferryButtons = (() => {
       const about = aboutKeys();
       const rank = (element) => [CREATE, ADD, KEY, ONWARD, STEP].filter((list) => list.test(label(element))).length;
       const area = top();
-      return [...Dom.all(document, PRESSABLE), ...(about ? cards() : [])].filter(usable).filter((element) => {
+      const boxes = about ? cards() : [];
+      return [...Dom.all(document, PRESSABLE), ...boxes].filter(usable).filter((element) => {
         if (area && !Dom.holds(area, element)) return false;
-        if (!element.matches('a[href]')) return about || rank(element) > 0;
-        const url = new URL(element.href, location.href);
-        return url.protocol === 'https:' && bare(url.hostname) === bare(host) && rank(element) > 0 && !NEVER.test(words(decodeURI(url.pathname)));
+        if (element.matches('a[href]')) return rank(element) > 0 && leads(element, host);
+        return rank(element) > 0 || (about && (boxes.includes(element) || choice(element)));
       }).map((element) => [element, rank(element)]).sort((one, two) => two[1] - one[1]).map(([element]) => element);
     },
 
