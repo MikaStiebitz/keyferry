@@ -974,10 +974,132 @@ fn refusing_a_copied_key_keeps_the_request_open() {
         "PRIVATE"
     );
     let answer = json!({"type": "Answer", "request_id": id, "value": value, "file": "AuthKey_ABC123DEF4.p8"});
-    assert_eq!(fixture.request(answer.clone())["status"], "stored");
+    assert_eq!(
+        fixture.request(answer.clone()),
+        json!({"stored": ["npm-shop"], "next": []})
+    );
     assert!(fixture.request(answer)["error"].is_string());
     assert_eq!(
         fixture.request(json!({"type": "List"}))["secrets"][0]["note"],
         "Key ID: ABC123DEF4"
     );
+}
+
+fn names(fixture: &Fixture) -> Vec<String> {
+    fixture.request(json!({"type": "List"}))["secrets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|secret| secret["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn the_output_of_a_command_goes_into_the_vault() {
+    let fixture = Fixture::start("allow");
+    let mut session = Session::start(Path::new(BINARY), fixture.path());
+    let mut run = |script: &str, secrets: Value| {
+        let mut reply = session.tool(
+            "run_with_secrets",
+            json!({"argv": ["/bin/sh", "-c", script], "store_output": {"secrets": secrets}}),
+        );
+        let text = reply.to_string();
+        assert!(
+            !text.contains("the-value") && !text.contains("aB3dE5"),
+            "{text}"
+        );
+        reply["structuredContent"].take()
+    };
+    let json = r#"echo '{"key": {"secret": "the-value-1", "id": "the-value-2"}}'"#;
+    let kept = run(json, json!({"one": "key.secret", "two": "key.id"}));
+    assert_eq!(kept["stored"], json!(["one", "two"]), "{kept}");
+
+    // Creates a key each time, so it asks each time, and leaves no approval behind.
+    let again = "echo the-value-3; echo 'saved the-value-3' >&2";
+    assert_eq!(run(again, json!({"three": ""}))["stored"], json!(["three"]));
+    let kept = run(again, json!({"four": ""}));
+    assert_eq!(kept["stderr"], "saved [keyferry:three]\n", "{kept}");
+    let asked = fixture.approvals();
+    assert_eq!(asked.len(), 3);
+    assert!(asked.iter().all(|reason| reason.contains("only this time")));
+    let approvals = fixture.request(json!({"type": "ListApprovals"}));
+    assert_eq!(approvals, json!({"approvals": []}));
+
+    // Not where it should be: nothing is lost, and only real names come back.
+    let kept = run(
+        "echo ID=1; echo KEY=the-value-5; echo aB3dE5gH7jK9mN2pQ4rS6tU8==",
+        json!({"five": "TOKEN"}),
+    );
+    assert_eq!(kept["stored"], json!(["five"]), "{kept}");
+    assert_eq!(kept["fields"], json!(["ID", "KEY"]));
+    let kept = run("printf 'the-value\\377\\376'", json!({"six": ""}));
+    assert_eq!(kept["stored"], json!(["six"]), "{kept}");
+    assert!(kept["next_step"].as_str().unwrap().contains("Base64"));
+
+    let kept = run("true", json!({"seven": ""}));
+    let next = kept["next_step"].as_str().unwrap();
+    assert!(next.contains("check with the service before"), "{next}");
+    let kept = run("echo the-value-8; exit 3", json!({"eight": ""}));
+    assert_eq!(kept["exit_code"], 3);
+    assert_eq!(
+        names(&fixture),
+        ["one", "two", "three", "four", "five", "six"]
+    );
+
+    // The old kind of request must never give the output back.
+    let old = json!({"type": "Run", "argv": ["/bin/echo", "x"], "cwd": fixture.path(), "env": {}, "timeout_secs": 5, "store": {"secrets": {"nine": ""}}});
+    assert_eq!(fixture.request(old), json!({"error": "Invalid request"}));
+}
+
+#[test]
+fn a_name_belongs_to_the_request_that_asks_for_it() {
+    let fixture = Fixture::start("allow");
+    let home = fixture.path();
+    let mut session = Session::start(Path::new(BINARY), home);
+    let ask = |name: &str, also: Value| {
+        fixture.request(json!({"type": "RequestSecret", "name": name, "url": format!("https://www.example.com/{name}"), "also": also}))
+    };
+    let first = ask("r2-secret", json!({"r2-id": "Access Key ID"}));
+    let queued = ask("later", json!({}));
+    let taken = ask("r2-id", json!({}));
+    assert!(
+        taken["error"].as_str().unwrap().contains("same name"),
+        "{taken}"
+    );
+
+    // Neither a file with many keys nor a command takes the place of the key.
+    let refused = session.tool("generate_secret", json!({"name": "r2-id"}));
+    assert_eq!(refused["isError"], true, "{refused}");
+    let refused = session.tool(
+        "run_with_secrets",
+        json!({"argv": ["/bin/echo", "x"], "store_output": {"secrets": {"later": ""}}}),
+    );
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(names(&fixture), [""; 0]);
+
+    // A file does, and the request goes on until it has the rest.
+    let mut store = |name: &str| {
+        let file = home.join("key.txt");
+        fs::write(&file, format!("value-of-{name}")).unwrap();
+        let reply = session.tool("store_secret_file", json!({"name": name, "path": file}));
+        assert_eq!(reply["structuredContent"]["stored"], name, "{reply}");
+    };
+    let status = |request: &Value| {
+        fixture.request(
+            json!({"type": "WaitRequest", "request_id": request["request_id"], "timeout_secs": 1}),
+        )
+    };
+    store("r2-secret");
+    assert_eq!(status(&first)["status"], "pending");
+    store("later");
+    assert_eq!(status(&queued)["stored"], json!(["later"]));
+    let shown = fixture.request(json!({"type": "OpenRequest"}));
+    assert_eq!(shown["request"]["name"], "r2-id");
+    let cancel = json!({"type": "CancelRequest", "request_id": first["request_id"]});
+    let ended = fixture.request(cancel);
+    assert_eq!(ended["status"], "stored", "{ended}");
+    assert_eq!(ended["stored"], json!(["r2-secret"]));
+    assert_eq!(ended["missing"], json!(["r2-id"]));
+    assert_eq!(status(&first)["missing"], json!(["r2-id"]));
+    assert_eq!(names(&fixture), ["r2-secret", "later"]);
 }

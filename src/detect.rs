@@ -121,6 +121,53 @@ pub static PAGE_PATTERN: LazyLock<String> = LazyLock::new(|| {
     format!(r"\b(?:{})", rules.join("|"))
 });
 
+static PAGE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(&PAGE_PATTERN).unwrap());
+
+/// Whether a word that somebody else wrote could be a key or a piece of one. In doubt
+/// it could: then only a label is lost.
+pub fn may_be_key(word: &str) -> bool {
+    let run = |least: usize, digit: bool| {
+        word.split(|c: char| !c.is_alphanumeric()).any(|part| {
+            part.chars().count() >= least
+                && (!digit
+                    || part.chars().any(|c| c.is_ascii_digit())
+                        && part.chars().any(char::is_alphabetic))
+        })
+    };
+    PAGE.is_match(word) || run(28, false) || run(12, true) || jumbled(word)
+}
+
+/// Goes back and forth between small letters, capitals and digits, also in short groups
+/// such as "4f2a-9b1c-77de". In a name that happens only where a word begins.
+fn jumbled(word: &str) -> bool {
+    let kinds = word
+        .bytes()
+        .filter(u8::is_ascii_alphanumeric)
+        .map(|c| (c.is_ascii_digit(), c.is_ascii_uppercase()))
+        .collect::<Vec<_>>();
+    let capital = [(false, true), (false, false)];
+    let changes = kinds
+        .windows(2)
+        .filter(|pair| pair[0] != pair[1] && *pair != capital)
+        .count();
+    kinds.len() >= 12 && changes * 3 >= kinds.len()
+}
+
+/// The text without words that could be a key.
+pub fn without_keys(text: &str) -> String {
+    text.split_inclusive(char::is_whitespace)
+        .map(|part| {
+            let word = part.trim_end();
+            // What was cut out before keeps its name.
+            if word.contains("[keyferry:") || !may_be_key(word) {
+                part.to_owned()
+            } else {
+                format!("[removed]{}", &part[word.len()..])
+            }
+        })
+        .collect()
+}
+
 fn label(bytes: &[u8]) -> Option<&'static str> {
     let index = EACH.matches(bytes).iter().next()?;
     Some(RULES.get(index).map_or("private-key", |(label, _)| label))

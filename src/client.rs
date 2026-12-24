@@ -31,6 +31,7 @@ const RELAYED: &[&str] = &[
     "WaitRequest",
     "SetExpiry",
     "Run",
+    "RunAndStore",
     "Add",
 ];
 
@@ -181,6 +182,8 @@ pub struct Add<'a> {
     pub note: &'a str,
     /// Name of the file that the value comes from.
     pub file: Option<&'a str>,
+    /// If a request with this name is open, this is the key it waits for.
+    pub finish: bool,
 }
 
 pub fn add(secret: &Add) -> Result<()> {

@@ -9,7 +9,7 @@ use serde_json::Value;
 use zeroize::Zeroizing;
 
 use crate::{
-    date,
+    date, detect,
     github::{clean_project, valid_name, valid_note},
     secret::SecretValue,
     vault::Environment,
@@ -18,6 +18,10 @@ use crate::{
 const SECRETS: usize = 5;
 const FIELDS: usize = 40;
 const FIELD: usize = 80;
+/// Shorter ones turn up in harmless text, and more would take too long to look for.
+const VALUE_MIN: usize = 6;
+const VALUES: usize = 200;
+const LENGTH: usize = 32 * 1024;
 
 #[derive(Debug, Deserialize)]
 pub struct StoreOutput {
@@ -63,7 +67,7 @@ impl StoreOutput {
             .map(|(name, path)| {
                 let value = match (path.as_str(), &json) {
                     ("", _) => Some(Zeroizing::new(output.trim().to_owned())),
-                    (path, Some(json)) => at(json, path),
+                    (path, Some(json)) => value(json, path),
                     (path, None) => line(output, path),
                 }?;
                 (!value.is_empty()).then(|| (name.clone(), SecretValue::new(value)))
@@ -78,6 +82,7 @@ impl StoreOutput {
             }
             (None, None) => Found::Not(
                 assignments(output)
+                    .filter(|(name, _)| !name.split(' ').any(detect::may_be_key))
                     .map(|(name, _)| name.to_owned())
                     .take(FIELDS)
                     .collect(),
@@ -86,16 +91,63 @@ impl StoreOutput {
     }
 }
 
-fn at(json: &Value, path: &str) -> Option<Zeroizing<String>> {
-    let found = path
-        .trim_start_matches("$.")
-        .trim_matches('.')
-        .split('.')
-        .try_fold(json, |value, key| match value {
-            Value::Array(entries) => entries.get(key.parse::<usize>().ok()?),
-            value => value.get(key),
-        })?;
-    match found {
+/// Everything in an output that may be a key, to look for it in other texts. Nothing if
+/// it is too much for that.
+pub fn values(output: &str) -> Option<Vec<Zeroizing<String>>> {
+    let mut found = Vec::new();
+    if let Ok(json) = serde_json::from_str::<Value>(output) {
+        leaves(&json, &mut found);
+    }
+    let words = output
+        .split_whitespace()
+        .filter(|word| word.bytes().any(|c| c.is_ascii_digit()));
+    found.extend(
+        output
+            .lines()
+            .chain(assignments(output).map(|(_, value)| value))
+            .chain(words)
+            .map(|text| Zeroizing::new(text.trim().to_owned())),
+    );
+    found.retain(|value| value.len() >= VALUE_MIN);
+    found.sort_unstable_by(|one, two| one.as_str().cmp(two.as_str()));
+    found.dedup();
+    let length: usize = found.iter().map(|value| value.len()).sum();
+    (found.len() <= VALUES && length <= LENGTH).then_some(found)
+}
+
+fn leaves(json: &Value, found: &mut Vec<Zeroizing<String>>) {
+    match json {
+        Value::String(text) => found.push(Zeroizing::new(text.trim().to_owned())),
+        Value::Array(entries) => entries.iter().for_each(|entry| leaves(entry, found)),
+        Value::Object(entries) => entries.values().for_each(|entry| leaves(entry, found)),
+        _ => (),
+    }
+}
+
+fn at<'a>(json: &'a Value, path: &str) -> Option<&'a Value> {
+    if path.is_empty() {
+        return Some(json);
+    }
+    match json {
+        Value::Array(entries) => {
+            let (index, rest) = path.split_once('.').unwrap_or((path, ""));
+            at(entries.get(index.parse::<usize>().ok()?)?, rest)
+        }
+        // A name may have dots of its own, as in "tls.key".
+        Value::Object(entries) => entries.iter().find_map(|(key, value)| {
+            let rest = path.strip_prefix(key.as_str())?;
+            match rest.strip_prefix('.') {
+                Some(rest) => at(value, rest),
+                None => rest.is_empty().then_some(value),
+            }
+        }),
+        _ => None,
+    }
+}
+
+fn value(json: &Value, path: &str) -> Option<Zeroizing<String>> {
+    let plain = path.trim_start_matches('$').trim_matches('.');
+    match at(json, path).or_else(|| at(json, plain))? {
         Value::Null | Value::Bool(_) => None,
         Value::String(text) => Some(Zeroizing::new(text.trim().to_owned())),
         value => Some(Zeroizing::new(value.to_string())),
@@ -109,6 +161,10 @@ fn assignments(output: &str) -> impl Iterator<Item = (&str, &str)> {
             .strip_prefix("export ")
             .unwrap_or(line)
             .split_once(['=', ':'])?;
+        // A key in Base64 often ends with "=". That is no name.
+        if value.trim_matches(['=', ' ', '"', '\'']).is_empty() {
+            return None;
+        }
         let name = name.trim();
         let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' ');
         (!name.is_empty() && name.len() <= FIELD && name.chars().all(plain))
@@ -142,7 +198,12 @@ fn list(value: &Value, path: String, fields: &mut Vec<String>) {
                 list(first, below("0"), fields);
             }
         }
-        _ if !path.is_empty() && path.len() <= FIELD => fields.push(path),
+        _ if !path.is_empty()
+            && path.len() <= FIELD
+            && !path.split('.').any(detect::may_be_key) =>
+        {
+            fields.push(path)
+        }
         _ => (),
     }
 }
@@ -185,6 +246,41 @@ mod tests {
         );
         // Two lines with the same name: not clear which one.
         assert!(found("K", "K=1\nK=2").is_err());
+    }
+
+    #[test]
+    fn a_key_is_no_name() {
+        let key = "aB3dE5gH7jK9mN2pQ4rS6tU8vW0xY2zA4bC6dE8fG0h";
+        for output in [
+            format!("{key}="),
+            format!("Your key:\n{key}==\n"),
+            format!("{key}: created"),
+            format!(r#"{{"tokens": {{"{key}": {{"id": "x"}}}}}}"#),
+        ] {
+            let fields = found("KEY", &output).unwrap_err().join(" ");
+            assert!(!fields.contains(&key[..12]), "{fields}");
+        }
+    }
+
+    #[test]
+    fn names_with_dots() {
+        let json = r#"{"data": {"tls.key": "the-key", ".dockerconfigjson": "x-y"}}"#;
+        assert_eq!(found("data.tls.key", json).unwrap(), "the-key");
+        assert_eq!(found(".data.tls.key", json).unwrap(), "the-key");
+        assert_eq!(found("data..dockerconfigjson", json).unwrap(), "x-y");
+        assert_eq!(found("$.data.tls.key", json).unwrap(), "the-key");
+    }
+
+    #[test]
+    fn all_values_are_known() {
+        let has = |output: &str, value: &str| {
+            values(output).unwrap().iter().any(|found| **found == value)
+        };
+        assert!(has(r#"{"a": [{"b": "secret one"}]}"#, "secret one"));
+        assert!(has("Done.\nKEY='the-key'\n", "the-key"));
+        assert!(has("Your key is ab12cd34 now", "ab12cd34"));
+        let long = (0..VALUES + 1).map(|n| format!("line {n:06}\n"));
+        assert!(values(&long.collect::<String>()).is_none());
     }
 
     #[test]

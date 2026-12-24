@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use crate::{client, envfile, web::VALUE_MAX};
+use crate::{client, detect, envfile, web::VALUE_MAX};
 
 const WAIT_SECS: u64 = 45;
 const ENV_MAX: usize = 256 * 1024;
@@ -215,6 +215,7 @@ fn store_file(p: &StoreParams) -> Result<Value> {
         expires_on: p.expires_on.as_deref(),
         note: p.description.as_deref().unwrap_or_default(),
         file: path.file_name().and_then(|name| name.to_str()),
+        finish: true,
     })?;
     // Only the very file that is in the vault now, and only if nobody changed it.
     let deleted = !p.keep_file.unwrap_or(false)
@@ -270,7 +271,9 @@ fn import_env(p: &ImportParams) -> Result<Value> {
             None => envfile::is_secret(variable, value),
         };
         if !wanted {
-            left_out.push(*variable);
+            if !detect::may_be_key(variable) {
+                left_out.push(*variable);
+            }
             continue;
         }
         let name = envfile::secret_name(p.prefix.as_deref(), variable)?;
@@ -282,6 +285,7 @@ fn import_env(p: &ImportParams) -> Result<Value> {
             expires_on: None,
             note: "",
             file: None,
+            finish: false,
         });
         match added {
             Ok(()) => drop(stored.insert(*variable, name)),
@@ -402,6 +406,7 @@ impl Keyferry {
                 expires_on: p.expires_on.as_deref(),
                 note: p.description.as_deref().unwrap_or_default(),
                 file: None,
+                finish: false,
             })?;
             Ok(json!({"stored": p.name}))
         })
@@ -470,7 +475,7 @@ impl Keyferry {
                     .map_err(|_| anyhow!("The working directory is not valid UTF-8"))?,
             };
             client::request(message(
-                "Run",
+                if p.store_output.is_some() { "RunAndStore" } else { "Run" },
                 json!({"argv": p.argv, "env": p.env, "as_files": p.as_files, "cwd": cwd, "timeout_secs": p.timeout_secs, "store": p.store_output}),
             ))
         })

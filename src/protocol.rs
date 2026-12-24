@@ -60,6 +60,9 @@ pub struct AddRequest {
     pub environment: Option<Environment>,
     /// Name of the file that the value comes from.
     pub file: Option<String>,
+    /// If a request with this name is open, this is the key it waits for.
+    #[serde(default)]
+    pub finish: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,8 +107,10 @@ pub enum Request {
         /// Name of the downloaded file that the value comes from.
         file: Option<String>,
     },
-    /// The extension introduces itself.
-    Hello,
+    /// The extension introduces itself. Before 0.2 it did not say its version.
+    Hello {
+        version: Option<String>,
+    },
     /// The user's Chrome asks for the page to open.
     Claim,
     /// Where requests open.
@@ -136,6 +141,11 @@ pub enum Request {
         request_id: String,
     },
     Run {
+        #[serde(flatten)]
+        run: RunRequest,
+    },
+    /// A kind of its own: an older daemon must refuse it, not return the output.
+    RunAndStore {
         #[serde(flatten)]
         run: RunRequest,
     },
@@ -197,7 +207,7 @@ impl CaptureStatus {
             Self::Pending => {
                 "The request is open. If the user cannot find the page, send the same request again: that opens it again"
             }
-            Self::Stored => "Stored",
+            Self::Stored => "Stored. Use the names in `stored`",
             Self::Expired => "The request has expired",
             Self::Cancelled => "The request was cancelled",
         }
@@ -306,6 +316,17 @@ pub enum Response<'a> {
     CaptureStatus {
         status: CaptureStatus,
         message: &'static str,
+        /// Names of the new secrets.
+        #[serde(skip_serializing_if = "<[String]>::is_empty")]
+        stored: &'a [String],
+        /// What the request also asked for and did not get.
+        #[serde(skip_serializing_if = "<[String]>::is_empty")]
+        missing: &'a [String],
+    },
+    Captured {
+        stored: &'a [String],
+        /// Labels of the values that the request still waits for.
+        next: Vec<&'a str>,
     },
     /// Still open, with what the page looks like.
     Waiting {
@@ -314,6 +335,13 @@ pub enum Response<'a> {
         /// Written by a website.
         page_note: &'static str,
         page: &'a PageReport,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rest_note: Option<&'static str>,
+        /// As in `CaptureStatus`.
+        #[serde(skip_serializing_if = "<[String]>::is_empty")]
+        stored: &'a [String],
+        #[serde(skip_serializing_if = "<[String]>::is_empty")]
+        missing: &'a [String],
     },
     Hello {
         everyday: bool,

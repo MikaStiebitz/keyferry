@@ -28,7 +28,6 @@ use time::OffsetDateTime;
 use crate::{
     approval::quote,
     memory::MemoryDrive,
-    output::StoreOutput,
     paths::{Paths, user},
     process::{self, Child, Spawn, c_string, environment},
     protocol::{RunOutput, RunRequest},
@@ -166,7 +165,6 @@ impl Prepared {
                 &self.hash,
                 &self.request.argv,
                 &self.cwd,
-                self.request.store.as_ref(),
             ),
             argv: self.request.argv.iter().map(|arg| quote(arg)).collect(),
             cwd: self.cwd.to_string_lossy().into_owned(),
@@ -198,10 +196,12 @@ impl Prepared {
             let names = store.secrets.keys().map(|name| format!("“{name}”"));
             let names = names.collect::<Vec<_>>().join(", ");
             let and = if effect.is_empty() { "" } else { " and " };
-            effect += &format!("{and}save its output as {names}");
+            effect += &format!("{and}save its output as {names}, only this time");
+        } else {
+            effect += " from now on";
         }
         format!(
-            "let this command {effect} from now on: {}  –  Program: {program}  –  Folder: {}",
+            "let this command {effect}: {}  –  Program: {program}  –  Folder: {}",
             approval.argv.join(" "),
             quote(&approval.cwd)
         )
@@ -383,7 +383,6 @@ fn approval_key(
     binary: &[u8; 32],
     argv: &[String],
     cwd: &Path,
-    store: Option<&StoreOutput>,
 ) -> String {
     let mut pairs = pairs.to_vec();
     pairs.sort_unstable();
@@ -397,13 +396,6 @@ fn approval_key(
     field(&mut hash, binary);
     hash_argv(&mut hash, argv);
     field(&mut hash, cwd.as_os_str().as_bytes());
-    if let Some(store) = store {
-        field(&mut hash, b"store");
-        for (name, path) in &store.secrets {
-            field(&mut hash, name.as_bytes());
-            field(&mut hash, path.as_bytes());
-        }
-    }
     hex::encode(hash.finalize())
 }
 
@@ -532,23 +524,14 @@ mod tests {
         let argv = ["a b".into()];
         let hash = [2; 32];
         let pairs = [("TOKEN", "id")];
-        let store = |path: &str| -> StoreOutput {
-            serde_json::from_value(serde_json::json!({"secrets": {"new": path}})).unwrap()
-        };
-        let key = approval_key(&pairs, p, &hash, &argv, d, None);
-        let stored = approval_key(&pairs, p, &hash, &argv, d, Some(&store("a")));
-        assert_ne!(
-            stored,
-            approval_key(&pairs, p, &hash, &argv, d, Some(&store("b")))
-        );
+        let key = approval_key(&pairs, p, &hash, &argv, d);
         for changed in [
-            stored,
-            approval_key(&[("TOKEN2", "id")], p, &hash, &argv, d, None),
-            approval_key(&[("TOKEN", "other")], p, &hash, &argv, d, None),
-            approval_key(&pairs, Path::new("/other"), &hash, &argv, d, None),
-            approval_key(&pairs, p, &[3; 32], &argv, d, None),
-            approval_key(&pairs, p, &hash, &["a".into(), "b".into()], d, None),
-            approval_key(&pairs, p, &hash, &argv, Path::new("/other"), None),
+            approval_key(&[("TOKEN2", "id")], p, &hash, &argv, d),
+            approval_key(&[("TOKEN", "other")], p, &hash, &argv, d),
+            approval_key(&pairs, Path::new("/other"), &hash, &argv, d),
+            approval_key(&pairs, p, &[3; 32], &argv, d),
+            approval_key(&pairs, p, &hash, &["a".into(), "b".into()], d),
+            approval_key(&pairs, p, &hash, &argv, Path::new("/other")),
         ] {
             assert_ne!(key, changed);
         }

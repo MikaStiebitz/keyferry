@@ -115,6 +115,7 @@ fn add(name: &str, project: Option<&str>) -> Result<()> {
         expires_on: None,
         note: "",
         file: None,
+        finish: true,
     })?;
     say!("Secret saved.");
     Ok(())

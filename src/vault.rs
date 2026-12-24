@@ -24,6 +24,8 @@ use crate::{
 
 const MAGIC: &[u8; 4] = b"KFV1";
 const HEADER: usize = MAGIC.len() + 24;
+/// As in `github::valid_name`.
+const NAME_MAX: usize = 40;
 
 pub type Permissions = std::collections::BTreeMap<String, String>;
 
@@ -229,8 +231,33 @@ impl Vault {
         self.insert_all(vec![secret])
     }
 
+    /// For values that exist only once: a name that is taken by now gets a number.
+    /// Returns the names.
+    pub fn insert_new(&mut self, mut secrets: Vec<Secret>) -> Result<Vec<String>> {
+        let mut names: Vec<String> = Vec::new();
+        for secret in &mut secrets {
+            let wanted = &secret.metadata.name;
+            let numbered = (2..).map(|number| {
+                let end = format!("-{number}");
+                let start = wanted
+                    .chars()
+                    .take(NAME_MAX - end.len())
+                    .collect::<String>();
+                format!("{}{end}", start.trim_end_matches('-'))
+            });
+            let free = std::iter::once(wanted.clone())
+                .chain(numbered)
+                .find(|name| !self.has(name) && !names.contains(name))
+                .ok_or_else(|| anyhow!("No name is free"))?;
+            secret.metadata.name.clone_from(&free);
+            names.push(free);
+        }
+        self.insert_all(secrets)?;
+        Ok(names)
+    }
+
     /// All of them or none.
-    pub fn insert_all(&mut self, secrets: Vec<Secret>) -> Result<()> {
+    fn insert_all(&mut self, secrets: Vec<Secret>) -> Result<()> {
         let mut next = self.secrets.clone();
         for secret in secrets {
             ensure!(

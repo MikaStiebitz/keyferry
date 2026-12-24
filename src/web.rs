@@ -135,6 +135,19 @@ impl WebRequest {
         Ok(url)
     }
 
+    /// Goes on with what is still missing. Says whether there is anything.
+    pub fn go_on(&mut self, stored: &[String]) -> bool {
+        self.also.retain(|name, _| !stored.contains(name));
+        if !stored.contains(&self.name) {
+            return true;
+        }
+        let Some((name, label)) = self.also.pop_first() else {
+            return false;
+        };
+        (self.name, self.take) = (name, Some(label));
+        true
+    }
+
     /// Whether a page belongs to the website that the agent named.
     pub fn is_own(&self, origin: &str) -> bool {
         let bare = |host: &str| host.strip_prefix("www.").unwrap_or(host).to_owned();
@@ -215,6 +228,22 @@ pub fn key_file(path: &Path) -> Option<SecretValue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn goes_on_until_every_value_is_there() {
+        let mut web = request("https://example.com/keys");
+        web.also = [("id-1", "Key ID"), ("url-1", "Endpoint")]
+            .map(|(name, label)| (name.into(), label.into()))
+            .into();
+        assert!(web.go_on(&["id-1".into()]));
+        assert_eq!((web.name.as_str(), web.also.len()), ("key-1", 1));
+        assert!(web.go_on(&["key-1".into()]));
+        assert_eq!(
+            (web.name.as_str(), web.take.as_deref()),
+            ("url-1", Some("Endpoint"))
+        );
+        assert!(!web.go_on(&["url-1".into()]));
+    }
 
     fn request(url: &str) -> WebRequest {
         serde_json::from_value(serde_json::json!({"name": "key-1", "url": url})).unwrap()

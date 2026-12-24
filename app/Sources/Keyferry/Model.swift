@@ -90,7 +90,7 @@ enum Request: Encodable, Sendable {
     case forgetApproval(key: String)
 
     private enum Key: String, CodingKey {
-        case type, limit, value, name, note, key, project, environment, browser, file, on
+        case type, limit, value, name, note, key, project, environment, browser, file, on, finish
         case requestID = "request_id"
         case expiresOn = "expires_on"
     }
@@ -131,6 +131,8 @@ enum Request: Encodable, Sendable {
             try box.encode(note, forKey: .note)
             try box.encode(project, forKey: .project)
             try box.encodeIfPresent(environment, forKey: .environment)
+            // An open request with this name waits for this very key.
+            try box.encode(true, forKey: .finish)
         case .update(let name, let note, let project, let environment):
             try box.encode("Update", forKey: .type)
             try box.encode(name, forKey: .name)

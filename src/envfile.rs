@@ -42,7 +42,11 @@ const PUBLIC: &[&str] = &[
 const VALUE_MIN: usize = 8;
 const NAME_MAX: usize = 40;
 
-/// The variables of a file in the order in which they stand there.
+const BEGIN: &str = "-----BEGIN ";
+const END: &str = "-----END ";
+
+/// The variables of a file in the order in which they stand there. A key over several
+/// lines belongs to its variable, also without quotes. Its lines are never names.
 pub fn parse(text: &str) -> Vec<(&str, Zeroizing<String>)> {
     let mut found: Vec<(&str, Zeroizing<String>)> = Vec::new();
     let mut rest = text;
@@ -50,6 +54,15 @@ pub fn parse(text: &str) -> Vec<(&str, Zeroizing<String>)> {
         let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
         rest = after;
         let line = line.trim();
+        // Where the lines of the key end that begins here.
+        let block = (line.contains(BEGIN) && !line.contains(END)).then(|| {
+            let last = after.find(END).unwrap_or(after.len());
+            let end = after[last..]
+                .find('\n')
+                .map_or(after.len(), |end| last + end);
+            rest = after.get(end + 1..).unwrap_or("");
+            text.len() - after.len() + end
+        });
         let Some((name, value)) = line.strip_prefix("export ").unwrap_or(line).split_once('=')
         else {
             continue;
@@ -68,23 +81,34 @@ pub fn parse(text: &str) -> Vec<(&str, Zeroizing<String>)> {
             Some(quote) => {
                 // Keys often stand over several lines.
                 let start = value.as_ptr() as usize - text.as_ptr() as usize + 1;
-                let Some(end) = closing(&text[start..], quote) else {
+                let end = closing(&text[start..], quote)
+                    .map(|end| start + end)
+                    .filter(|end| block.is_none_or(|block| *end <= block));
+                let Some(end) = end.or(block) else {
                     continue;
                 };
-                rest = text[start + end + 1..]
-                    .split_once('\n')
-                    .map_or("", |(_, after)| after);
-                let inner = &text[start..start + end];
+                if text[end..].starts_with(quote) {
+                    rest = text[end + 1..]
+                        .split_once('\n')
+                        .map_or("", |(_, after)| after);
+                }
+                let inner = &text[start..end];
                 Zeroizing::new(match quote {
                     '"' => inner.replace("\\n", "\n").replace("\\\"", "\""),
                     _ => inner.to_owned(),
                 })
             }
             None => {
+                let start = value.as_ptr() as usize - text.as_ptr() as usize;
                 let end = value.find(" #").unwrap_or(value.len());
-                Zeroizing::new(value[..end].trim().to_owned())
+                let value = block.map_or(&value[..end], |block| &text[start..block]);
+                Zeroizing::new(value.trim().to_owned())
             }
         };
+        // The end of a key in Base64, such as "Zm9vYg==", is no variable.
+        if value.bytes().all(|c| c == b'=') && (!value.is_empty() || detect::may_be_key(name)) {
+            continue;
+        }
         // The last one counts, as everywhere.
         found.retain(|(known, _)| *known != name);
         found.push((name, value));
@@ -131,16 +155,17 @@ pub fn is_secret(variable: &str, value: &str) -> bool {
 
 /// STRIPE_SECRET_KEY becomes stripe-secret-key, or shop-stripe-secret-key.
 pub fn secret_name(prefix: Option<&str>, variable: &str) -> Result<String> {
-    let mut name = variable
+    let name = variable
         .to_ascii_lowercase()
         .split('_')
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join("-");
-    if let Some(prefix) = prefix {
-        name = format!("{prefix}-{name}");
-    }
-    name.truncate(NAME_MAX);
+    let name = match prefix {
+        Some(prefix) => format!("{prefix}-{name}"),
+        None => name,
+    };
+    let name: String = name.chars().take(NAME_MAX).collect();
     let name = name.trim_end_matches('-').to_owned();
     ensure!(valid_name(&name), "Invalid secret name “{name}”");
     Ok(name)
@@ -202,6 +227,35 @@ mod tests {
     }
 
     #[test]
+    fn a_key_over_several_lines_is_one_value() {
+        let head = concat!("-----BEGIN ", "PRIVATE KEY-----");
+        let key = format!("{head}\nMIIEaB3dE5\nZm9vYmFyQUJD==\n-----END PRIVATE KEY-----");
+        for file in [
+            format!("A=1\nPEM_KEY={key}\nB=2\n"),
+            format!("A=1\nPEM_KEY=\"{key}\nB=2\n"),
+            format!("A=1\nPEM_KEY=\"{key}\"\nB=\"2\"\n"),
+            format!("A=1\nPEM_KEY=\"{key}\nB=\"2\"\n"),
+        ] {
+            let found = parse(&file);
+            let names = found.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+            assert_eq!(names, ["A", "PEM_KEY", "B"], "{file}");
+            assert_eq!(*found[1].1, key, "{file}");
+        }
+        // Without a variable, and never closed.
+        for file in [
+            format!("A=1\n{key}\n"),
+            format!("A=1\n{head}\nZm9vYmFyQUJD==\n"),
+            "A=1\naB3dE5gH7jK9mN2pQ4=\nZm9vYmFyQUJDZm9v==\n".into(),
+        ] {
+            let names = parse(&file)
+                .iter()
+                .map(|(name, _)| *name)
+                .collect::<Vec<_>>();
+            assert_eq!(names, ["A"], "{file}");
+        }
+    }
+
+    #[test]
     fn knows_what_is_private() {
         let database = concat!("postgres://app:", "hunter2hunter2", "@db.example.com/app");
         for (variable, value) in [
@@ -233,6 +287,7 @@ mod tests {
         );
         assert_eq!(secret_name(None, &"LONG_".repeat(20)).unwrap().len(), 39);
         assert!(secret_name(Some("../x"), "A").is_err());
+        assert!(secret_name(Some(&"ü".repeat(30)), "A").is_err());
     }
 
     #[test]

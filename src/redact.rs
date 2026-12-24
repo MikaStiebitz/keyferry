@@ -125,16 +125,25 @@ pub struct Redactor {
 
 impl Redactor {
     pub fn new<'a>(secrets: impl IntoIterator<Item = &'a Arc<Secret>>) -> Result<Self> {
+        Self::with(secrets, &[])
+    }
+
+    /// Also knows values that are in no vault, such as those in the output of a command.
+    pub fn with<'a>(
+        secrets: impl IntoIterator<Item = &'a Arc<Secret>>,
+        values: &'a [Zeroizing<String>],
+    ) -> Result<Self> {
         // A reference is not the secret it points to.
         let stored = secrets
             .into_iter()
             .filter(|secret| secret.metadata.source.is_none());
-        Self::from_values(stored.map(|secret| {
+        let stored = stored.map(|secret| {
             (
                 secret.metadata.name.as_str(),
                 secret.value.expose().as_bytes(),
             )
-        }))
+        });
+        Self::from_values(stored.chain(values.iter().map(|value| ("output", value.as_bytes()))))
     }
 
     fn from_values<'a>(values: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Result<Self> {
@@ -314,9 +323,9 @@ pub struct Captured {
 }
 
 impl Captured {
-    /// All of it, unless it was cut off or is no text.
-    pub fn text(&self) -> Option<&str> {
-        std::str::from_utf8(&self.bytes).ok().filter(|_| !self.cut)
+    /// All of it, unless it was cut off.
+    pub fn whole(&self) -> Option<&[u8]> {
+        (!self.cut).then_some(&self.bytes)
     }
 
     pub fn read(mut source: impl Read) -> std::io::Result<Self> {

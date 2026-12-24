@@ -3,9 +3,6 @@
 //! data and never an instruction. A key must never get through, so the extension
 //! sends no field values, and whatever could be a key is cut out once more here.
 
-use std::sync::LazyLock;
-
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -17,11 +14,7 @@ const BUTTONS: usize = 25;
 const MESSAGES: usize = 5;
 const LABEL: usize = 80;
 const MESSAGE: usize = 200;
-/// Longer runs of letters are no words.
-const WORD: usize = 28;
 const CUT: &str = "[removed]";
-
-static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(&detect::PAGE_PATTERN).unwrap());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,6 +43,8 @@ pub enum PageState {
     KeyNotSeen,
     /// The page shows several values, and it is not clear which one is meant.
     SeveralKeys,
+    /// No tab with the form that the agent filled in, or it was loaded again since.
+    NotPrepared,
 }
 
 impl PageState {
@@ -92,7 +87,10 @@ impl PageState {
                 "The key was requested, but Keyferry does not see one on the page. Ask the user to look at it. If it shows the key, they copy it there: Keyferry notices that and stores it. If it shows the form again, correct `fill` and send the same request again. Never look at the page yourself, it may show the key."
             }
             Self::SeveralKeys => {
-                "The page shows several values, listed by their label in `values`. Send the same request again, with the same name and url, and name the label of the one you need in `take`, and others that you need too in `also`, for example {\"r2-key-id\": \"Access Key ID\"}."
+                "The page shows values, listed by their label in `values`, but it is not clear that one of them is the key. If one is, send the same request again, with the same name and url, and name its label in `take`, and others that you need too in `also`, for example {\"r2-key-id\": \"Access Key ID\"}. If none is, ask the user to make the page show the key and to copy it there."
+            }
+            Self::NotPrepared => {
+                "Keyferry finds no tab in the user's Chrome with the form you filled in, or the page was loaded again and the form is empty. Best send the same request again without `prepared`, with `fill` and `press`: then Keyferry fills in the form itself. Or fill it in once more in the user's own Chrome, at the address of the request, and send the same request again."
             }
         }
     }
@@ -207,21 +205,9 @@ fn text(raw: &str, length: usize) -> String {
     let words: Vec<_> = raw
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|word| !word.is_empty())
-        .map(|word| if secret(word) { CUT } else { word })
+        .map(|word| if detect::may_be_key(word) { CUT } else { word })
         .collect();
     words.join(" ").chars().take(length).collect()
-}
-
-fn secret(word: &str) -> bool {
-    let run = |least: usize, digit: bool| {
-        word.split(|c: char| !c.is_alphanumeric()).any(|part| {
-            part.chars().count() >= least
-                && (!digit
-                    || part.chars().any(|c| c.is_ascii_digit())
-                        && part.chars().any(char::is_alphabetic))
-        })
-    };
-    KEY.is_match(word) || run(WORD, false) || run(12, true)
 }
 
 #[cfg(test)]
@@ -249,6 +235,7 @@ mod tests {
             concat!("npm", "_aB3dE5gH7jK9mN2pQ4rS6tU8vW0xY2zA4bC6"),
             "aB3dE5gH7jK9mN2p",
             "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "4f2a-9b1c-77de-0a3f",
             "abcdefghijklmnopqrstuvwxyzabcdef",
         ] {
             let mut page = report(&format!("Your key: {key}\nCopy it"));

@@ -52,7 +52,9 @@ enum Message {
     Cancel {
         request_id: String,
     },
-    Hello,
+    Hello {
+        version: Option<String>,
+    },
     Claim,
     /// A finished download in the everyday Chrome.
     File {
@@ -155,12 +157,9 @@ fn forward(message: Message) -> Result<Value> {
             origin,
             value,
             also,
-        } => {
-            capture(&request_id, &origin, &value, &also, None)?;
-            Ok(json!({"ok": true}))
-        }
-        Message::Hello => {
-            let mut reply = client::request(json!({"type": "Hello"}))?;
+        } => capture(&request_id, &origin, &value, &also, None),
+        Message::Hello { version } => {
+            let mut reply = client::request(json!({"type": "Hello", "version": version}))?;
             reply["ok"] = true.into();
             Ok(reply)
         }
@@ -183,9 +182,9 @@ fn forward(message: Message) -> Result<Value> {
             ensure!(path.is_absolute() && fresh, "Not a new download");
             let value = web::key_file(&path).ok_or_else(|| anyhow!("Not a key file"))?;
             let name = path.file_name().and_then(|name| name.to_str());
-            capture(&request_id, &origin, &value, &BTreeMap::new(), name)?;
+            let reply = capture(&request_id, &origin, &value, &BTreeMap::new(), name)?;
             fs::remove_file(&path)?;
-            Ok(json!({"ok": true}))
+            Ok(reply)
         }
     }
 }
@@ -196,7 +195,7 @@ fn capture(
     value: &SecretValue,
     also: &BTreeMap<String, SecretValue>,
     file: Option<&str>,
-) -> Result<()> {
+) -> Result<Value> {
     let mut payload = Zeroizing::new(Vec::with_capacity(1024));
     serde_json::to_writer(
         &mut *payload,
@@ -212,8 +211,9 @@ fn capture(
             file,
         },
     )?;
-    client::parse(&client::exchange(&payload)?)?;
-    Ok(())
+    let mut reply = client::parse(&client::exchange(&payload)?)?;
+    reply["ok"] = true.into();
+    Ok(reply)
 }
 
 #[cfg(test)]
