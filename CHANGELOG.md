@@ -2,6 +2,17 @@
 
 The app shows the lines of every newer version before you update.
 
+## 0.2.0
+
+- **You can keep using Chrome while Keyferry works.** Scroll, click, change tabs, follow a link, sign in or reload: Keyferry waits while you are busy, then compares the page with what is wanted and goes on. If you change a field yourself, that stays.
+- **Pages that ask something in between no longer stop everything**, such as “Choose how you will use this key” at Stripe. Your agent hears about the question and its options at once, answers it, and Keyferry goes on.
+- **One click instead of a form.** Without full auto, “Create key” in Keyferry's panel does the rest: it creates the key and saves it.
+- **Your agent can fill in the form itself** and leave only the last button to Keyferry, which then takes over that tab. So unusual forms work too, and your agent still never sees the key.
+- **More ways to a key:** from the page's own copy button, also for keys that Keyferry does not know by their shape. Several values that belong together, such as a key ID and its secret. Just copying the key yourself saves it as well.
+- **No website needed:** your agent can move the keys of a `.env` file into the vault, create random secrets, and send the output of a command straight there, without reading any of it.
+- A click on “Cancel request” now asks first.
+- Updates also show up **in the menu bar and when Keyferry is locked**. Until now you only saw them in the open main window.
+
 ## 0.1.11
 
 - **Touch ID no longer goes dead.** When another app came to the front at the same moment, macOS left the window open but no longer read your finger. Keyferry now opens it again by itself.

@@ -36,13 +36,20 @@ If a key shows up in the output, the agent reads `[keyferry:stripe-live-shop]` i
 | | GitHub | Any other website: Stripe, Cloudflare, Apple … |
 |---|---|---|
 | Opening the page | Your agent, form filled in | Your agent. Chrome also fills in the form, in any other browser the app shows you what to enter |
-| Creating the key | You click “Generate token” | You check the form and click the button |
-| Storing it | You copy the key and click “Save”. In Chrome it goes in on its own | You copy the key and click “Save”, or choose the downloaded key file |
+| Creating the key | You click “Generate token” | In Chrome you check the form and click “Create key”, Keyferry does the rest. In any other browser you click the button on the page |
+| Storing it | You copy the key and click “Save”. In Chrome it goes in on its own | You copy the key and click “Save”, or choose the downloaded key file. In Chrome it goes in on its own |
 | Using it | Your agent, by name | Your agent, by name |
 
-If your agent creates a key itself, for example a signing key for your app, it stores the file straight in the vault and deletes it. You copy nothing.
+**Many keys need no website at all.** Your agent moves them into the vault without reading them:
 
-The page opens in [your own browser](#which-browser), where you are usually signed in already. Keyferry never sees your password, and your agent never sees the key. It only learns which fields the form has, so it can correct a wrong one.
+| Where the key is | What happens |
+|---|---|
+| In a `.env` file | Its secrets go into the vault, your agent gets their names. The file stays as it is |
+| Nowhere yet, such as a JWT or webhook secret | Keyferry creates a random value |
+| In the output of a command | The output goes into the vault instead of the chat |
+| In a file, such as a signing key | The content goes into the vault, the file is deleted |
+
+The page opens in [your own browser](#which-browser), where you are usually signed in already. Keyferry never sees your password, and your agent never sees the key. It only learns which fields the form has and what the website asks, so it can answer.
 
 ## Install
 
@@ -69,10 +76,11 @@ You choose once, and can change it in the settings under “Browser”.
 | **A separate Chrome** | None | Once per service | Keyferry | On its own, or one click |
 
 - In your default browser Keyferry only opens the page. While a request is open, it notices when you copy something that looks like a key and asks whether to save it. Afterwards it empties the clipboard. Whatever password managers copy, it leaves alone.
-- In your Chrome, Keyferry works only in the tab it opens for a request, and in tabs opened from there. It copies no cookies, passwords or history.
+- In your Chrome, Keyferry works only in the tab it opens for a request, in tabs opened from there, and in a tab where your agent has prepared the form. It copies no cookies, passwords or history.
+- You can keep using Chrome meanwhile. Keyferry waits while you click or type, and finds its way back if the page has changed. If you change a field, that stays.
 - In your own browser, other extensions, AI agents that control it and clipboard managers can see a new key. If that worries you, take the separate Chrome: it has nothing but Keyferry in it.
 
-**Full auto** is optional and off until you turn it on in the settings under “Browser”, with Touch ID. In Chrome, Keyferry then finds its way to the form, fills it in, creates the key and saves it, and you only sign in and enter codes. If a field does not fit, your agent is told and corrects it.
+**Full auto** is optional and off until you turn it on in the settings under “Browser”, with Touch ID. In Chrome, Keyferry then finds its way to the form, fills it in, creates the key and saves it, and you only sign in and enter codes. If a field does not fit or the website asks something in between, your agent is told and answers.
 
 - It creates a key only if it could set every field your agent named, and if the page has exactly one button for it. Otherwise it waits for you, as usual.
 - A countdown of 3 seconds shows what it is about to create. “Stop” ends it.
@@ -83,7 +91,7 @@ You choose once, and can change it in the settings under “Browser”.
 
 **It works in all your projects.** The installation adds a short rule for your agents: use Keyferry for every key, never ask for one in the chat. For Claude Code it is the file `~/.claude/rules/keyferry.md`, for Codex a marked section in `~/.codex/AGENTS.md`. The rest of that file stays as it is, and `keyferry uninstall` takes both out again.
 
-**Updates** show up at the top right of the app, with a list of what changed. One click installs the new version and restarts Keyferry. For this the app asks GitHub once a day, which you can turn off in the settings.
+**Updates** show up at the top right of the app and in the menu bar, with a list of what changed. One click installs the new version and restarts Keyferry. For this the app asks GitHub every few hours, which you can turn off in the settings.
 
 **Or let your agent do it.** Send it this:
 
@@ -124,11 +132,13 @@ If you have an Apple certificate, the script signs with it. Without one, as with
 3. The agent wants to run `gh pr list`. Touch ID shows you the whole command.
 4. From now on, exactly this command runs in this folder without asking.
 
-**It works on other websites too.** Your agent opens the right page and fills in what it can. You create the key, and Keyferry takes it from the page, from your clipboard or from the downloaded file.
+**It works on other websites too.** Your agent opens the right page and fills in what it can. Keyferry takes the key from the page, from its copy button, from your clipboard or from the downloaded file.
 
 > Deploy this to Cloudflare. Get the token you need through Keyferry.
 
 > Have Apple check my app before the release. Get the App Store Connect key through Keyferry.
+
+> Move the keys from `.env` into Keyferry and start the dev server with them.
 
 **Some programs want a key as a file,** such as Apple's `.p8` or a service account. Keyferry gives them one that exists only in memory and only while the command runs.
 
