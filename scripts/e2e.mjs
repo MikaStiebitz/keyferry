@@ -412,6 +412,8 @@ const scenarios = {
   async quit(stack) {
     const { request_id: id } = await request(stack, 'e2e-token');
     await until('form', () => stack.state.reports.ready);
+    // By mistake. Each button is only there if the click before did not cancel.
+    for (const label of ['Cancel request', 'Keep going', 'Cancel request', 'Keep going']) await clickPanel(stack, label);
     const pids = execFileSync('/usr/bin/pgrep', ['-P', String(stack.daemon.pid)], { encoding: 'utf8' }).trim().split('\n');
     pids.forEach((pid) => process.kill(Number(pid), 'SIGTERM'));
     const { request: ended } = await waitFor(stack, id);
@@ -419,7 +421,6 @@ const scenarios = {
   },
 };
 
-// Clicks a button of the panel like a mouse does. Scripts cannot do that, not even ours.
 // A tab of the test's Chrome, the way a human uses it: only real input events.
 async function attach(stack, tab) {
   const [port] = fs.readFileSync(path.join(stack.profile ?? path.join(stack.base, 'chrome-profile'), 'DevToolsActivePort'), 'utf8').split('\n');
@@ -466,6 +467,7 @@ async function attach(stack, tab) {
   };
 }
 
+// Clicks a button of the panel like a mouse does. Scripts cannot do that, not even ours.
 async function clickPanel(stack, label, copyFirst, tab) {
   const page = await attach(stack, tab);
   try {
@@ -643,7 +645,7 @@ scenarios.again = async (stack) => {
   const ask = () => stack.tool('request_secret', { name: 'shop-key', url: `https://${SHOP}/keys`, project: 'Shop', fill: { 'Token name': 'deploy' } });
   const { request_id: id } = await ask();
   await until('key on the page', () => stack.state.ready);
-  const [first] = await pages();
+  const first = await tabOf(pages, '/keys');
   const again = await ask();
   check(kind, 'it is still the same request', again.request_id === id);
   await sleep(4000);
@@ -660,7 +662,7 @@ scenarios.reload = async (stack) => {
   stack.state.key = { copy: value };
   const { request_id: id } = await stack.tool('request_secret', { name: 'shop-key', url: `https://${SHOP}/keys`, project: 'Shop', fill: { 'Token name': 'deploy' } });
   await until('key on the page', () => stack.state.ready);
-  const [page] = await pages();
+  const page = await tabOf(pages, '/keys');
   await call('Extensions.loadUnpacked', { path: fs.realpathSync(path.join(stack.base, 'extension')) });
   await sleep(4000);
   await clickPanel(stack, 'Save copied key', true, page.targetId);
@@ -784,6 +786,9 @@ scenarios.disturbed = async (stack) => {
     await page.point(20, 440); // Not on Keyferry's panel.
     await sleep(250);
   }
+  // Right onto "Cancel request", by mistake.
+  await page.press('Cancel request');
+  await page.press('Keep going');
   await page.click('a[href="/elsewhere"]');
   await until('the other page', () => stack.state.visits.includes('/elsewhere'));
   const other = await call('Target.createTarget', { url: 'about:blank' });
@@ -890,6 +895,24 @@ scenarios.pair = async (stack) => {
   check(kind, 'both values stored', await ended(stack, id) === 'stored'
     && await digest(stack, 'r2-secret') === sha256(secret) && await digest(stack, 'r2-id') === sha256(accessId));
   check(kind, 'no second key was created', stack.state.forms === 1);
+};
+
+// Cancelling takes two clicks, and then really cancels.
+scenarios.cancel = async (stack) => {
+  const kind = 'cancel';
+  const { pages } = await everydayChrome(stack);
+  const { request_id: id } = await stack.tool('request_secret', { name: 'edge-key', url: `https://${SHOP}/profile/api-tokens`, fill: { 'Token name': 'shop' } });
+  const { targetId } = await tabOf(pages, '/profile/api-tokens');
+  await until('the page', () => stack.state.visits);
+  await sleep(1000);
+  const page = await attach(stack, targetId);
+  await page.front();
+  await page.press('Cancel request');
+  await sleep(1000);
+  check(kind, 'one click is not enough', (await pages()).some(({ url }) => url.includes('/profile/api-tokens')));
+  await page.press('Yes, cancel');
+  check(kind, 'cancelled', await ended(stack, id, 10_000) === 'cancelled' && stack.state.forms === undefined);
+  page.close();
 };
 
 // Everything that needs no website.

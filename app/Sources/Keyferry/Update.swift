@@ -8,11 +8,13 @@ struct Release: Equatable {
     let changes: [String]
     let download: URL
     let digest: String
+    var notes: URL { URL(string: "https://github.com/MikaStiebitz/keyferry/releases/tag/v\(version)")! }
 }
 
 /// Asks GitHub for a newer version and shows it. Nothing is loaded or installed without a click.
 @MainActor @Observable final class Updater {
     nonisolated static let key = "updates"
+    static let shared = Updater()
     private nonisolated static let page = "https://github.com/MikaStiebitz/keyferry/releases"
 
     private(set) var release: Release?
@@ -21,23 +23,29 @@ struct Release: Equatable {
     private(set) var note: String?
     var problem: String?
 
-    /// Runs while the window is open, which may be for weeks.
-    func watch() async {
-        while !Task.isCancelled {
-            if UserDefaults.standard.object(forKey: Self.key) as? Bool ?? true { await check() }
-            try? await Task.sleep(for: .seconds(24 * 60 * 60))
+    /// Runs as long as the app does, also without a window.
+    private init() {
+        Task {
+            while true {
+                let wanted = UserDefaults.standard.object(forKey: Self.key) as? Bool ?? true
+                let reached = wanted ? await check() : true
+                try? await Task.sleep(for: reached ? .seconds(6 * 60 * 60) : .seconds(15 * 60))
+            }
         }
     }
 
-    func check() async {
-        guard !checking, !working else { return }
+    /// Returns whether GitHub answered.
+    @discardableResult func check() async -> Bool {
+        guard !checking, !working else { return true }
         checking = true
         defer { checking = false }
         do {
             release = try await Self.latest()
             note = release == nil ? "Keyferry is up to date." : nil
+            return true
         } catch {
             note = "GitHub cannot be reached."
+            return false
         }
     }
 
@@ -164,6 +172,38 @@ struct UpdateButton: View {
                 .buttonStyle(.glassProminent).tint(.accentFill)
                 .help("Keyferry \(release.version) is available")
                 .popover(isPresented: $open, arrowEdge: .bottom) { UpdateNews(release: release) }
+        }
+    }
+}
+
+/// The same for the menu bar and the locked window, which have no toolbar.
+struct UpdateCard: View {
+    @Environment(Updater.self) private var updater
+
+    var body: some View {
+        if let release = updater.release {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Keyferry \(release.version) is here").font(.headline)
+                        Link("What’s new", destination: release.notes).font(.callout)
+                    }
+                    Spacer(minLength: 0)
+                    if updater.working { ProgressView().controlSize(.small) }
+                    Button(updater.working ? "Updating …" : "Update") { Task { await updater.install() } }
+                        .buttonStyle(.glassProminent).tint(.accentFill)
+                        .disabled(updater.working)
+                        .help("Installs the new version and restarts Keyferry")
+                }
+                if let problem = updater.problem {
+                    Label(problem, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if updater.working { PasswordHint().font(.callout).foregroundStyle(.secondary) }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .pane()
         }
     }
 }

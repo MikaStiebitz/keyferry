@@ -20,7 +20,7 @@ struct VaultView: View {
             if Installer.offered {
                 InstallView()
             } else if lock.locked {
-                LockedView()
+                LockedView().safeAreaInset(edge: .bottom) { UpdateCard().frame(maxWidth: 380).padding(24) }
             } else if !asked && !lockable {
                 WelcomeView()
             } else if choosesBrowser {

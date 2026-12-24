@@ -11,7 +11,8 @@ struct QuickCopy: View {
     private var matches: [Secret] { model.matching(search) }
 
     var body: some View {
-        Group {
+        VStack(spacing: 10) {
+            UpdateCard()
             if lock.locked { locked } else { list }
         }
         .padding(12)

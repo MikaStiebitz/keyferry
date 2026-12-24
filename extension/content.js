@@ -86,7 +86,11 @@
     const reply = await askCurrent();
     if (!reply.ok || !reply.request) return;
     openRequest = reply.request;
-    const { name, permissions, expires_in_days: days } = reply.request;
+    offer(reply.request);
+  }
+
+  function offer(request) {
+    const { name, permissions, expires_in_days: days } = request;
     const until = new Date(Date.now() + days * 864e5).toLocaleDateString('en-US', { dateStyle: 'long' });
     const rights = Object.entries(permissions).map(([key, level]) => `${key}: ${level}`);
     panel.show({
@@ -98,7 +102,16 @@
         'Check the permissions, pick the repositories and click “Generate token”. ' +
           'Keyferry takes the value, your AI does not see it.',
       ],
-      buttons: [['Cancel request', () => cancel(reply.request)]],
+      buttons: [['Cancel request', () => ask(request)]],
+    });
+  }
+
+  // A click meant for the page can land on the panel.
+  function ask(request) {
+    panel.show({
+      title: 'Cancel this request?',
+      lines: ['Your AI then does not get the token.'],
+      buttons: [['Keep going', () => offer(request), true], ['Yes, cancel', () => cancel(request)]],
     });
   }
 

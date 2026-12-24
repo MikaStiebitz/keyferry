@@ -31,6 +31,7 @@
   const STRAYED = 4000; // Then Keyferry goes back to where the key is made.
   const ANSWER = 7000; // How long a website may take to accept a form.
   const UNSEEN = 20_000; // The key should have been there by now.
+  const UNDECIDED = 8000; // No answer to whether to cancel means no.
   const HUNT_AFTER = 1500;
   const HUNT_EVERY = 2500;
 
@@ -643,8 +644,20 @@
       }
     }
 
-    async function cancel() {
+    // The panel lies on the page, so a click meant for something else can land here.
+    function cancel() {
       busy = true;
+      show({
+        title: 'Cancel this request?',
+        lines: ['Your AI then does not get the key.'],
+        buttons: [['Keep going', back, true], ['Yes, cancel', cancelled]],
+      });
+      const asked = shown;
+      setTimeout(() => { if (!over && shown === asked) back(); }, UNDECIDED);
+    }
+
+    async function cancelled() {
+      show({ title: 'Cancelling …' });
       const reply = await send({ type: 'cancel', request_id: request.request_id });
       if (reply.ok) end('Request cancelled', 'You can close this page.');
       else show({ title: 'Could not cancel', lines: ['Just close this page.'] });
