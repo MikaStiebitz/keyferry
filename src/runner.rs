@@ -28,6 +28,7 @@ use time::OffsetDateTime;
 use crate::{
     approval::quote,
     memory::MemoryDrive,
+    output::StoreOutput,
     paths::{Paths, user},
     process::{self, Child, Spawn, c_string, environment},
     protocol::{RunOutput, RunRequest},
@@ -55,12 +56,18 @@ pub struct Prepared {
 }
 
 impl Prepared {
-    pub fn new(request: RunRequest, paths: &Paths) -> Result<Self> {
+    pub fn new(mut request: RunRequest, paths: &Paths) -> Result<Self> {
         ensure!(
             !request.argv.is_empty() && !request.argv[0].is_empty(),
             "The command is missing"
         );
-        ensure!(!request.env.is_empty(), "At least one secret is required");
+        if let Some(store) = &mut request.store {
+            store.check()?;
+        }
+        ensure!(
+            !request.env.is_empty() || request.store.is_some(),
+            "At least one secret is required"
+        );
         ensure!(
             (1..=600).contains(&request.timeout_secs),
             "The timeout must be between 1 and 600 seconds"
@@ -159,6 +166,7 @@ impl Prepared {
                 &self.hash,
                 &self.request.argv,
                 &self.cwd,
+                self.request.store.as_ref(),
             ),
             argv: self.request.argv.iter().map(|arg| quote(arg)).collect(),
             cwd: self.cwd.to_string_lossy().into_owned(),
@@ -181,13 +189,19 @@ impl Prepared {
             .collect::<Vec<_>>()
             .join(", ");
         let program = quote(&self.program.to_string_lossy());
-        let subject = if selected.len() == 1 {
-            "the secret"
-        } else {
-            "the secrets"
+        let mut effect = match selected.len() {
+            0 => String::new(),
+            1 => format!("use the secret {bindings}"),
+            _ => format!("use the secrets {bindings}"),
         };
+        if let Some(store) = &self.request.store {
+            let names = store.secrets.keys().map(|name| format!("“{name}”"));
+            let names = names.collect::<Vec<_>>().join(", ");
+            let and = if effect.is_empty() { "" } else { " and " };
+            effect += &format!("{and}save its output as {names}");
+        }
         format!(
-            "let this command use {subject} {bindings} from now on: {}  –  Program: {program}  –  Folder: {}",
+            "let this command {effect} from now on: {}  –  Program: {program}  –  Folder: {}",
             approval.argv.join(" "),
             quote(&approval.cwd)
         )
@@ -369,6 +383,7 @@ fn approval_key(
     binary: &[u8; 32],
     argv: &[String],
     cwd: &Path,
+    store: Option<&StoreOutput>,
 ) -> String {
     let mut pairs = pairs.to_vec();
     pairs.sort_unstable();
@@ -382,6 +397,13 @@ fn approval_key(
     field(&mut hash, binary);
     hash_argv(&mut hash, argv);
     field(&mut hash, cwd.as_os_str().as_bytes());
+    if let Some(store) = store {
+        field(&mut hash, b"store");
+        for (name, path) in &store.secrets {
+            field(&mut hash, name.as_bytes());
+            field(&mut hash, path.as_bytes());
+        }
+    }
     hex::encode(hash.finalize())
 }
 
@@ -425,8 +447,31 @@ pub struct Running {
     _drive: Option<MemoryDrive>,
 }
 
+/// The output as it came. Only `redacted` makes it fit for others.
+pub struct Finished {
+    pub stdout: Captured,
+    pub stderr: Captured,
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+}
+
+impl Finished {
+    pub fn redacted(&self, redactor: &Redactor) -> RunOutput {
+        let (stdout, out_cut) = redactor.finish(&self.stdout);
+        let (stderr, err_cut) = redactor.finish(&self.stderr);
+        RunOutput {
+            stdout,
+            stderr,
+            exit_code: self.exit_code,
+            timed_out: self.timed_out,
+            truncated: out_cut || err_cut,
+            kept: None,
+        }
+    }
+}
+
 impl Running {
-    pub fn finish(mut self, redactor: Redactor) -> Result<RunOutput> {
+    pub fn finish(mut self) -> Result<Finished> {
         let finished = AtomicBool::new(false);
         let started = Instant::now();
         thread::scope(|scope| {
@@ -452,17 +497,14 @@ impl Running {
             })();
             finished.store(true, Ordering::Release);
             let error = || anyhow!("Could not read the command output");
-            let (stdout, out_cut) =
-                redactor.finish(out.join().map_err(|_| error())?.map_err(|_| error())?);
-            let (stderr, err_cut) =
-                redactor.finish(err.join().map_err(|_| error())?.map_err(|_| error())?);
+            let stdout = out.join().map_err(|_| error())?.map_err(|_| error())?;
+            let stderr = err.join().map_err(|_| error())?.map_err(|_| error())?;
             let (exit_code, timed_out) = wait?;
-            Ok(RunOutput {
+            Ok(Finished {
                 stdout,
                 stderr,
                 exit_code,
                 timed_out,
-                truncated: out_cut || err_cut,
             })
         })
     }
@@ -490,14 +532,23 @@ mod tests {
         let argv = ["a b".into()];
         let hash = [2; 32];
         let pairs = [("TOKEN", "id")];
-        let key = approval_key(&pairs, p, &hash, &argv, d);
+        let store = |path: &str| -> StoreOutput {
+            serde_json::from_value(serde_json::json!({"secrets": {"new": path}})).unwrap()
+        };
+        let key = approval_key(&pairs, p, &hash, &argv, d, None);
+        let stored = approval_key(&pairs, p, &hash, &argv, d, Some(&store("a")));
+        assert_ne!(
+            stored,
+            approval_key(&pairs, p, &hash, &argv, d, Some(&store("b")))
+        );
         for changed in [
-            approval_key(&[("TOKEN2", "id")], p, &hash, &argv, d),
-            approval_key(&[("TOKEN", "other")], p, &hash, &argv, d),
-            approval_key(&pairs, Path::new("/other"), &hash, &argv, d),
-            approval_key(&pairs, p, &[3; 32], &argv, d),
-            approval_key(&pairs, p, &hash, &["a".into(), "b".into()], d),
-            approval_key(&pairs, p, &hash, &argv, Path::new("/other")),
+            stored,
+            approval_key(&[("TOKEN2", "id")], p, &hash, &argv, d, None),
+            approval_key(&[("TOKEN", "other")], p, &hash, &argv, d, None),
+            approval_key(&pairs, Path::new("/other"), &hash, &argv, d, None),
+            approval_key(&pairs, p, &[3; 32], &argv, d, None),
+            approval_key(&pairs, p, &hash, &["a".into(), "b".into()], d, None),
+            approval_key(&pairs, p, &hash, &argv, Path::new("/other"), None),
         ] {
             assert_ne!(key, changed);
         }
@@ -527,6 +578,7 @@ mod tests {
             env: [("T".into(), "test".into())].into(),
             as_files: Default::default(),
             timeout_secs: 1,
+            store: None,
         };
         let mut vault = Vault::open(paths.vault.clone(), zeroize::Zeroizing::new([2; 32])).unwrap();
         let now = OffsetDateTime::now_utc();
@@ -553,8 +605,9 @@ mod tests {
         let result = prepared
             .start(&selected, None)
             .unwrap()
-            .finish(Redactor::new(vault.secrets()).unwrap())
-            .unwrap();
+            .finish()
+            .unwrap()
+            .redacted(&Redactor::new(vault.secrets()).unwrap());
         assert!(result.timed_out);
         let mut lines = result.stdout.lines();
         assert_eq!(lines.next(), Some("[keyferry:test]"));

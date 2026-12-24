@@ -39,7 +39,11 @@
         "https://*/*"
       ],
       "js": [
+        "dom.js",
         "form.js",
+        "buttons.js",
+        "keys.js",
+        "masker.js",
         "panel.js",
         "web.js"
       ],

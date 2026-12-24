@@ -17,12 +17,14 @@ mod clipboard;
 mod daemon;
 mod date;
 mod detect;
+mod envfile;
 mod github;
 mod keychain;
 mod manager;
 mod mcp;
 mod memory;
 mod native_host;
+mod output;
 mod page;
 mod paths;
 mod peer;
@@ -112,6 +114,7 @@ fn add(name: &str, project: Option<&str>) -> Result<()> {
         environment: None,
         expires_on: None,
         note: "",
+        file: None,
     })?;
     say!("Secret saved.");
     Ok(())

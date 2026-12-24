@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 use crate::{
     browser::Browser,
     github::TokenRequest,
+    output::StoreOutput,
     page::PageReport,
     process,
     secret::SecretValue,
@@ -35,6 +36,8 @@ pub struct RunRequest {
     pub as_files: BTreeSet<String>,
     #[serde(default = "default_run_timeout")]
     pub timeout_secs: u64,
+    /// The command creates a key: its output goes into the vault, not to the agent.
+    pub store: Option<StoreOutput>,
 }
 
 fn default_run_timeout() -> u64 {
@@ -43,6 +46,20 @@ fn default_run_timeout() -> u64 {
 
 fn default_wait_timeout() -> u64 {
     50
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AddRequest {
+    pub name: String,
+    pub value: SecretValue,
+    /// Calendar day, for example 2027-03-31.
+    pub expires_on: Option<String>,
+    #[serde(default)]
+    pub note: String,
+    pub project: Option<String>,
+    pub environment: Option<Environment>,
+    /// Name of the file that the value comes from.
+    pub file: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -81,6 +98,9 @@ pub enum Request {
         request_id: String,
         origin: String,
         value: SecretValue,
+        /// Further values that the request named, under the name for the secret.
+        #[serde(default)]
+        also: BTreeMap<String, SecretValue>,
         /// Name of the downloaded file that the value comes from.
         file: Option<String>,
     },
@@ -120,14 +140,8 @@ pub enum Request {
         run: RunRequest,
     },
     Add {
-        name: String,
-        value: SecretValue,
-        /// Calendar day, for example 2027-03-31.
-        expires_on: Option<String>,
-        #[serde(default)]
-        note: String,
-        project: Option<String>,
-        environment: Option<Environment>,
+        #[serde(flatten)]
+        add: AddRequest,
     },
     /// Changes what is written on a secret, never the secret itself.
     Update {
@@ -209,6 +223,11 @@ pub enum CaptureInfo<'a> {
         auto: bool,
         /// Buttons on the way to the form, for full auto.
         press: &'a [String],
+        /// Where a page goes back to when it was led astray.
+        url: &'a str,
+        prepared: bool,
+        take: Option<&'a str>,
+        also: &'a BTreeMap<String, String>,
         /// Goes up when the agent changes its request.
         revision: u32,
     },
@@ -234,6 +253,19 @@ pub struct RunOutput {
     pub exit_code: Option<i32>,
     pub timed_out: bool,
     pub truncated: bool,
+    #[serde(flatten)]
+    pub kept: Option<KeptOutput>,
+}
+
+/// What became of an output that the agent does not get to see.
+#[derive(Serialize)]
+pub struct KeptOutput {
+    /// Names of the new secrets.
+    pub stored: Vec<String>,
+    pub next_step: &'static str,
+    /// Names of the fields in the output, if the value was not where it should be.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -292,6 +324,8 @@ pub enum Response<'a> {
     Claimed {
         request_id: &'a str,
         url: &'a str,
+        /// The form is filled in already, in a tab that is open.
+        prepared: bool,
     },
     Browser {
         browser: Browser,
@@ -450,6 +484,7 @@ mod tests {
             exit_code: Some(0),
             timed_out: false,
             truncated: false,
+            kept: None,
         });
         let value: serde_json::Value = serde_json::from_slice(&frame).unwrap();
         assert_eq!(value["exit_code"], 0);

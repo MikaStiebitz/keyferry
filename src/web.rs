@@ -19,6 +19,8 @@ use crate::{
 pub const APPLE_KEYS: &str = "https://appstoreconnect.apple.com";
 const FIELDS: usize = 20;
 const PRESSES: usize = 8;
+/// Values that a page shows next to the key, such as a client ID.
+const ALSO: usize = 5;
 
 static KEY_FILE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A(?:Auth|Api)Key_([A-Z0-9]{8,16})\.p8\z").unwrap());
@@ -56,6 +58,15 @@ pub struct WebRequest {
     /// those that lead to a key.
     #[serde(default)]
     pub press: Vec<String>,
+    /// The agent has filled in the form itself, in the user's Chrome. Only the
+    /// button that creates the key is left.
+    #[serde(default)]
+    pub prepared: bool,
+    /// Label of the value that is the key, if the page shows several.
+    pub take: Option<String>,
+    /// Further values of the same page: name for the secret and label on the page.
+    #[serde(default)]
+    pub also: BTreeMap<String, String>,
     /// Calendar day, for example 2027-03-31.
     pub expires_on: Option<String>,
     #[serde(default)]
@@ -90,6 +101,21 @@ impl WebRequest {
                     .iter()
                     .all(|label| !label.trim().is_empty() && valid_note(label)),
             "Press at most {PRESSES} buttons, each named by its label"
+        );
+        ensure!(
+            self.take
+                .iter()
+                .chain(self.also.values())
+                .all(|label| !label.trim().is_empty() && valid_note(label)),
+            "Name values by their label on the page"
+        );
+        ensure!(
+            self.also.len() <= ALSO
+                && self
+                    .also
+                    .keys()
+                    .all(|name| valid_name(name) && *name != self.name),
+            "Store at most {ALSO} further values, each under a name of its own"
         );
         date::expiry(self.expires_on.as_deref())?;
         self.project = clean_project(self.project.take())?;

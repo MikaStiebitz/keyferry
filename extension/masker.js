@@ -1,12 +1,22 @@
 'use strict';
 
-// Finds GitHub tokens anywhere in a DOM tree and replaces them. The originals
-// stay in memory only, so the page can be restored if nobody asked for them.
+// Finds GitHub tokens, or the keys it is given, anywhere in a DOM tree and replaces
+// them. The originals stay in memory only, so the page can be restored if nobody
+// asked for them.
 globalThis.KeyferryMasker = class KeyferryMasker {
   static PATTERN = /(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{36,255}(?![A-Za-z0-9_])/g;
   static MASK = '••••••••••••';
 
   #records = [];
+  #pattern = KeyferryMasker.PATTERN;
+  #hint = 'github_pat_';
+
+  static of(value) {
+    const masker = new KeyferryMasker();
+    masker.#pattern = new RegExp(RegExp.escape(value), 'g');
+    masker.#hint = value;
+    return masker;
+  }
 
   // Tokens in `skip` stay visible. Returns the distinct tokens masked now.
   scan(root, skip = new Set()) {
@@ -36,7 +46,7 @@ globalThis.KeyferryMasker = class KeyferryMasker {
 
   #replace(original, skip, found) {
     const tokens = new Set();
-    const masked = original.replace(KeyferryMasker.PATTERN, (token) => {
+    const masked = original.replace(this.#pattern, (token) => {
       if (skip.has(token)) return token;
       tokens.add(token);
       found.add(token);
@@ -46,7 +56,7 @@ globalThis.KeyferryMasker = class KeyferryMasker {
   }
 
   #apply(original, read, write, skip, found) {
-    if (typeof original !== 'string' || !original.includes('github_pat_')) return;
+    if (typeof original !== 'string' || !original.includes(this.#hint)) return;
     const { masked, tokens } = this.#replace(original, skip, found);
     if (tokens.size === 0) return;
     this.#records.push({ original, masked, tokens, read, write });

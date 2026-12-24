@@ -179,6 +179,8 @@ pub struct Add<'a> {
     pub environment: Option<&'a str>,
     pub expires_on: Option<&'a str>,
     pub note: &'a str,
+    /// Name of the file that the value comes from.
+    pub file: Option<&'a str>,
 }
 
 pub fn add(secret: &Add) -> Result<()> {

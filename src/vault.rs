@@ -221,17 +221,25 @@ impl Vault {
         &self.approvals
     }
 
+    pub fn has(&self, name: &str) -> bool {
+        self.secrets.iter().any(|entry| entry.metadata.name == name)
+    }
+
     pub fn insert(&mut self, secret: Secret) -> Result<()> {
-        ensure!(
-            !self
-                .secrets
-                .iter()
-                .any(|entry| entry.metadata.name == secret.metadata.name),
-            "This secret name is already taken"
-        );
-        let secret = Arc::new(secret);
+        self.insert_all(vec![secret])
+    }
+
+    /// All of them or none.
+    pub fn insert_all(&mut self, secrets: Vec<Secret>) -> Result<()> {
         let mut next = self.secrets.clone();
-        next.push(Arc::clone(&secret));
+        for secret in secrets {
+            ensure!(
+                next.iter()
+                    .all(|entry| entry.metadata.name != secret.metadata.name),
+                "This secret name is already taken"
+            );
+            next.push(Arc::new(secret));
+        }
         // Services show a new key only once, so do not give up at the first hiccup.
         let approvals = self.approvals.clone();
         let mut saved = self.persist(&next, &approvals);
@@ -243,7 +251,7 @@ impl Vault {
             saved = self.persist(&next, &approvals);
         }
         saved?;
-        self.secrets.push(secret);
+        self.secrets = next;
         Ok(())
     }
 

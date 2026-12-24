@@ -1,6 +1,7 @@
 //! Started by Chrome for each message of the extension. Values go in only.
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -40,6 +41,8 @@ enum Message {
         request_id: String,
         origin: String,
         value: SecretValue,
+        #[serde(default)]
+        also: BTreeMap<String, SecretValue>,
     },
     Issuer {
         request_id: String,
@@ -65,6 +68,7 @@ struct Capture<'a> {
     request_id: &'a str,
     origin: &'a str,
     value: &'a str,
+    also: BTreeMap<&'a str, &'a str>,
     file: Option<&'a str>,
 }
 
@@ -150,8 +154,9 @@ fn forward(message: Message) -> Result<Value> {
             request_id,
             origin,
             value,
+            also,
         } => {
-            capture(&request_id, &origin, &value, None)?;
+            capture(&request_id, &origin, &value, &also, None)?;
             Ok(json!({"ok": true}))
         }
         Message::Hello => {
@@ -178,14 +183,20 @@ fn forward(message: Message) -> Result<Value> {
             ensure!(path.is_absolute() && fresh, "Not a new download");
             let value = web::key_file(&path).ok_or_else(|| anyhow!("Not a key file"))?;
             let name = path.file_name().and_then(|name| name.to_str());
-            capture(&request_id, &origin, &value, name)?;
+            capture(&request_id, &origin, &value, &BTreeMap::new(), name)?;
             fs::remove_file(&path)?;
             Ok(json!({"ok": true}))
         }
     }
 }
 
-fn capture(request_id: &str, origin: &str, value: &SecretValue, file: Option<&str>) -> Result<()> {
+fn capture(
+    request_id: &str,
+    origin: &str,
+    value: &SecretValue,
+    also: &BTreeMap<String, SecretValue>,
+    file: Option<&str>,
+) -> Result<()> {
     let mut payload = Zeroizing::new(Vec::with_capacity(1024));
     serde_json::to_writer(
         &mut *payload,
@@ -194,6 +205,10 @@ fn capture(request_id: &str, origin: &str, value: &SecretValue, file: Option<&st
             request_id,
             origin,
             value: value.expose(),
+            also: also
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.expose()))
+                .collect(),
             file,
         },
     )?;

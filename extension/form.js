@@ -2,85 +2,239 @@
 
 // Fills in the fields an agent named, by the label a human reads: inputs, menus,
 // radio buttons and lists of checkboxes, also those that a website built itself.
-// It never submits, never touches passwords, and leaves a field alone once it is set.
+//
+// It remembers no success. Every pass compares what the page shows with what was
+// asked for and does the next thing that is missing. So a menu that closed, a form
+// that was drawn again or a page that was loaded again only costs another pass.
+// What the human changes stays the way the human wants it. It never submits and
+// never touches passwords.
 globalThis.KeyferryForm = class KeyferryForm {
   static CONTROLS =
     'input:not([type=hidden],[type=password],[type=file],[type=submit],[type=button],[type=image],[type=reset]),textarea,select';
   static SWITCHES = '[role=checkbox]:not(input),[role=switch]:not(input)';
-  static ITEMS = '[role=menuitemcheckbox],[role=menuitemradio],[role=checkbox],[role=radio],[role=switch]';
-  static MENUS = '[role=combobox],[aria-haspopup=listbox],[aria-haspopup=menu]';
+  static ITEMS = '[role=menuitemcheckbox],[role=menuitemradio],[role=checkbox],[role=radio],[role=switch],button[aria-pressed]';
+  static MENUS = '[role=combobox],[aria-haspopup=listbox],[aria-haspopup=menu],[aria-haspopup=dialog][aria-expanded]';
   static GROUPS = '[role=radiogroup],[role=group],[role=menu],[role=listbox],fieldset,details';
+  static AROUND = 'dialog,[role=dialog],[role=alertdialog],[aria-modal=true]';
   // An option that only makes the real choice appear.
   static NARROW = /^(only )?(select(ed)?|specific|choose|custom)\b/;
-  static TRIES = 3;
-  static PAUSE = 400;
+  // How long the page gets to react, longer each time. Afterwards it is stuck, and
+  // looked at now and then.
+  static PAUSES = [400, 700, 1200, 2000, 3000];
+  static REST = 8000;
+  // See KeyferryDom.press. The real click twice, because pages often wake up late.
+  static WAYS = [0, 0, 1, 2, 0];
+  static OPTION = '[role=option],[role=menuitemradio],[role=menuitemcheckbox],[role=listbox],[role=menu]';
 
   // Words that change what a choice means. A match that brings one along is none.
   static TRICKY = /^(no|not|none|never|without|except|all|any|every|full|admin|write|delete|unlimited|kein|keine|alle|nie|ohne)$/;
 
-  #fill = {};
-  #open = new Map();
-  #done = new Map(); // label → whether it is still set
-  #tries = new Map(); // label → how often, and when last
-  #seen = new Map(); // name of a menu → what it offered while it was open
+  #fields = [];
+  #offers = new Map(); // name of a menu → what it offered while it was open
 
   constructor(fill) {
     this.update(fill);
   }
 
-  // The agent corrected its request. What is set already stays.
+  // The agent corrected its request. The rest goes on where it is.
   update(fill) {
-    for (const label of this.#done.keys()) if (fill[label] !== this.#fill[label]) this.#done.delete(label);
-    this.#open = new Map(Object.entries(fill).filter(([label]) => !this.#done.has(label)));
-    this.#tries.clear();
-    this.#fill = { ...fill };
+    const before = new Map(this.#fields.map((field) => [field.label, field]));
+    this.#fields = Object.entries(fill).map(([label, value]) => {
+      const old = before.get(label);
+      return { ...(old?.value === value ? old : { label, value }), tries: 0, next: 0 };
+    });
+  }
+
+  // Something was in the way, such as the human. That was no real try.
+  retry() {
+    for (const field of this.#fields) Object.assign(field, { tries: 0, next: 0 });
+  }
+
+  // The page goes on to its next step. What is set need not stay on the page.
+  goOn() {
+    for (const field of this.#fields) if (field.done) field.behind = true;
+  }
+
+  // Back at the start: everything is to be done again.
+  startAgain() {
+    for (const field of this.#fields) Object.assign(field, { behind: false, done: false, human: false, check: undefined, chosen: undefined });
+    this.retry();
   }
 
   // Nothing was named, so nothing can be missing.
-  get empty() {
-    return Object.keys(this.#fill).length === 0;
+  get empty() { return this.#fields.length === 0; }
+  get #open() { return this.#fields.filter((field) => !field.done && !field.human); }
+  // What is still to be set, as [label, value].
+  get rest() { return this.#open.map(({ label, value }) => [label, value]); }
+  // For the human: what was asked for and how far it is.
+  get list() {
+    return this.#fields.map(({ label, value, done, human }) => ({ label, value, state: human ? 'human' : done ? 'done' : 'open' }));
+  }
+  // Fields that the human set to something else.
+  get human() { return this.#fields.filter((field) => field.human).map((field) => field.label); }
+  // Whether any of the fields is on this page, and not behind another button.
+  get here() { return this.#fields.some((field) => field.element?.isConnected); }
+  get missingHere() { return this.#open.some((field) => field.element?.isConnected); }
+  get found() { return this.empty || this.#fields.some((field) => field.done || field.element?.isConnected); }
+  // Everything is the way the agent asked for it, right now.
+  get complete() { return !this.empty && this.#fields.every((field) => field.done && !field.human); }
+  // Everything is set, perhaps to something the human prefers.
+  get ready() { return !this.empty && this.#open.length === 0; }
+  // No field gets anywhere any more without a correction.
+  get stuck() { return this.#open.length > 0 && this.#open.every((field) => field.still || field.tries >= KeyferryForm.PAUSES.length); }
+
+  // The window or form that holds the fields.
+  get scope() {
+    const at = this.#fields.map((field) => field.element).filter((element) => element?.isConnected).at(-1);
+    return at && (KeyferryDom.closest(at, KeyferryForm.AROUND) ?? KeyferryDom.closest(at, 'form'));
   }
 
-  // What is still for the human to set, as [label, value].
-  get rest() {
-    return [...this.#open];
-  }
-
-  // Whether the form is on this page at all, and not behind another button.
-  get found() {
-    return this.#done.size > 0 || this.#open.size === 0;
-  }
-
-  // Everything that was asked for is set, right now.
-  get complete() {
-    return this.#open.size === 0 && this.#done.size > 0 && [...this.#done.values()].every((check) => check());
-  }
-
-  // Returns whether anything changed, and whether to look again soon.
-  run(root) {
+  // Compares and does what comes next. `touched` is what the human used just now.
+  // `hold` only looks. Returns whether anything changed, and whether to look again
+  // soon.
+  run(root, { touched, hold = false, hidden = false } = {}) {
     let changed = false;
     let again = false;
-    if (this.#open.size === 0) return { changed, again };
+    if (this.empty) return { changed, again };
     const controls = KeyferryForm.controls(root);
     let choices;
-    for (const [label, value] of this.#open) {
-      const control = KeyferryForm.find(controls, label);
-      if (control && KeyferryForm.set(control, value)) {
-        const state = KeyferryForm.state(control);
-        this.#finish(label, () => KeyferryForm.state(control) === state);
+    const now = Date.now();
+    // One menu at a time: opening the next one closes the first.
+    const waiting = this.#fields.find((field) => field.opening && !field.done && now < field.next && field.tries < KeyferryForm.PAUSES.length);
+    for (const field of this.#fields) {
+      const before = field.done || field.human;
+      const seen = this.#look(field, controls, () => (choices ??= KeyferryForm.choices(root)));
+      field.element = seen.element ?? (field.element?.isConnected ? field.element : undefined);
+      if (seen.set) {
+        Object.assign(field, { done: true, human: false, opening: false, tries: 0, next: 0 });
+        changed ||= !before;
+        continue;
+      }
+      if (field.human) continue;
+      if (field.done && seen.element && KeyferryForm.#by(touched, seen.element)) {
+        Object.assign(field, { done: false, human: true });
         changed = true;
         continue;
       }
-      choices ??= KeyferryForm.choices(root);
-      const result = this.#choose(choices, label, value);
-      changed ||= result === 'set';
-      again ||= result === 'again';
+      if (field.behind && !seen.element) continue;
+      changed ||= field.done;
+      field.done = false;
+      field.problem = seen.problem;
+      field.still = !seen.act;
+      if (!seen.act) continue;
+      if (hold) {
+        again = true;
+        continue;
+      }
+      if (now < field.next || (waiting && waiting !== field && seen.opens)) {
+        again ||= field.tries < KeyferryForm.PAUSES.length;
+        continue;
+      }
+      field.opening = Boolean(seen.opens);
+      // Another way each time, as long as it is the same thing to do.
+      field.way = field.doing === seen.doing ? field.way + 1 : 0;
+      field.doing = seen.doing;
+      seen.act(KeyferryForm.WAYS[field.way % KeyferryForm.WAYS.length]);
+      const pause = KeyferryForm.PAUSES[field.tries];
+      field.next = Date.now() + (hidden ? 2000 : pause ?? KeyferryForm.REST);
+      // Many websites draw nothing in the background, so that is no fault of the way.
+      if (!hidden && pause) field.tries += 1;
+      again ||= Boolean(pause);
+      changed = true;
+      if (seen.opens) break;
     }
     return { changed, again };
   }
 
+  // Whether what the human used belongs to this field. Lists often are elsewhere on
+  // the page, or gone once something was chosen.
+  static #by(touched, element) {
+    if (!touched) return false;
+    return !touched.isConnected || Boolean(KeyferryDom.closest(touched, KeyferryForm.OPTION)) || element.contains(touched) ||
+      [...(element.labels ?? [])].some((label) => label.contains(touched)) || (touched !== element && touched.matches('label,span,div') && touched.contains(element));
+  }
+
+  // Lists that take a chosen entry out show it next to them.
+  static #listed(field, near) {
+    return near.some(({ open, box, options }) => {
+      const around = !open && box.closest('fieldset,form');
+      return around && field.chosen.every((names) => !options.some((option) => option.names[0] === names[0]) &&
+        KeyferryDom.plain(around.textContent).includes(names[0]));
+    });
+  }
+
+  // What the page shows for a field, and how to get it to what was asked for.
+  #look(field, controls, choices) {
+    const control = KeyferryForm.find(controls, field.label);
+    if (control) {
+      if (KeyferryForm.holds(control, field.value)) return { set: true, element: control };
+      const act = KeyferryForm.setter(control, field.value);
+      if (act) return { element: control, act, doing: 'set', problem: field.tries > 1 ? 'resets' : undefined };
+    }
+    const { choice, options, near, several } = KeyferryForm.match(choices(), field.label, field.value);
+    for (const entry of near) {
+      if (entry.open && entry.options.length) this.#offers.set(entry.names[0], entry.options.map((option) => option.names[0]));
+    }
+    const element = choice?.box ?? near[0]?.box ?? control;
+    if (options?.every((option) => option.picked()) || field.check?.()) return { set: true, element };
+    // A closed menu shows what was chosen, although its entries are gone.
+    if (field.chosen && (near.some((entry) => entry.shows?.(field.chosen)) || KeyferryForm.#listed(field, near))) return { set: true, element };
+    const problem = several ? 'unclear' : !element ? 'not_here' : options ? (field.tries > 1 ? 'resets' : undefined) : 'no_such_option';
+    if (options) {
+      return {
+        element, problem, opens: Boolean(choice.open), doing: 'pick',
+        act: (way) => {
+          field.check = () => options.every((option) => option.picked());
+          field.chosen = options.map((option) => option.names);
+          // Entries of a closed menu often react already. If not, open it first.
+          if (field.tries > 0) choice.open?.(way);
+          for (const option of options) if (!option.picked()) option.pick(way);
+        },
+      };
+    }
+    const narrow = near.flatMap((entry) => entry.options)
+      .filter((option) => option.names.some((name) => KeyferryForm.NARROW.test(name)) && !option.picked());
+    if (narrow.length === 1) return { element, problem, doing: 'narrow', act: (way) => narrow[0].pick(way) };
+    const menu = near.find((entry) => entry.open && (entry.expanded() || !entry.options.length));
+    if (menu && !menu.expanded()) {
+      // It was open, and nothing in it fits. Only the agent can help.
+      const offers = this.#offers.get(menu.names[0]);
+      if (offers && !menu.search() && !KeyferryForm.offered({ options: offers.map((name) => ({ names: [name] })) }, field.value)) return { element: menu.box, problem };
+      return { element: menu.box, problem, opens: true, doing: 'open', act: menu.open };
+    }
+    const search = menu?.search();
+    if (search) return this.#search(field, menu, search, problem);
+    return { element, problem };
+  }
+
+  // Long lists show only what fits the text that was typed.
+  #search(field, menu, search, problem) {
+    const parts = field.parts ??= [field.value];
+    if (parts.length === 1 && field.tries >= 2 && field.value.includes(',')) {
+      field.parts = field.value.split(',').map((part) => part.trim()).filter(Boolean);
+      return this.#search(field, menu, search, problem);
+    }
+    const got = field.got ??= new Set();
+    const wanted = parts.find((part) => !got.has(part));
+    if (!wanted) return { set: true, element: menu.box };
+    const option = KeyferryForm.best(menu.options, wanted);
+    return {
+      element: menu.box, problem, opens: true, doing: option ? 'pick' : 'type',
+      act: (way) => {
+        if (!option) {
+          KeyferryForm.write(search, wanted);
+          return;
+        }
+        option.pick(way);
+        got.add(wanted);
+        field.tries = 0;
+        if (search !== menu.box) KeyferryForm.write(search, '');
+      },
+    };
+  }
+
   static controls(root) {
-    return [...root.querySelectorAll(`${KeyferryForm.CONTROLS},${KeyferryForm.SWITCHES}`)].filter((control) =>
+    return KeyferryDom.all(root, `${KeyferryForm.CONTROLS},${KeyferryForm.SWITCHES}`).filter((control) =>
       !control.disabled && control.getAttribute('aria-disabled') !== 'true' && !control.readOnly &&
       control.getAttribute('role') !== 'combobox');
   }
@@ -98,21 +252,23 @@ globalThis.KeyferryForm = class KeyferryForm {
       ...single.map((control) => ({
         names: KeyferryForm.names(control),
         heading: KeyferryForm.heading(control),
-        required: control.required === true,
+        open: (control.required === true || control.getAttribute('aria-required') === 'true') && KeyferryForm.state(control) === '',
+        required: control.required === true || control.getAttribute('aria-required') === 'true',
         options: control.tagName === 'SELECT' ? [...control.options].map((option) => option.textContent.trim())
           : typeof KeyferryForm.state(control) === 'boolean' ? ['yes', 'no'] : [],
       })),
-      ...choices.filter(({ box }) => shown(box)).map(({ names, heading, options, box }) => ({
+      ...choices.filter(({ box }) => shown(box)).map(({ names, heading, options, box, open }) => ({
         names,
         heading,
+        open: !open && options.length > 1 && options.every((option) => option.single && !option.picked()),
         required: box.getAttribute('aria-required') === 'true',
-        options: options.length ? options.map((option) => option.names[0]) : this.#seen.get(names[0]) ?? [],
+        options: options.length ? options.map((option) => option.text ?? option.names[0]) : this.#offers.get(names[0]) ?? [],
       })),
     ].filter(({ names, heading }) => names.length || heading);
     const count = new Map();
     for (const { names } of all) count.set(names[0], (count.get(names[0]) ?? 0) + 1);
-    const fields = all.map(({ names, heading, required, options }) => ({
-      names, heading, required, options: [...new Set(options.filter(Boolean))],
+    const fields = all.map(({ names, heading, required, options, open }) => ({
+      names, heading, required, open, options: [...new Set(options.filter(Boolean))],
       name: !names.length ? heading : count.get(names[0]) > 1 && heading && heading !== names[0] ? `${heading} › ${names[0]}` : names[0],
     }));
     const about = (label) => {
@@ -122,86 +278,86 @@ globalThis.KeyferryForm = class KeyferryForm {
       }
       return [];
     };
-    const named = new Set([...this.#done.keys()].flatMap(about));
-    const missing = [...this.#open.keys(), ...[...this.#done].filter(([, check]) => !check()).map(([label]) => label)];
-    const not_set = missing.flatMap((label) => {
+    const open = this.#open;
+    const named = new Set(this.#fields.filter((field) => !open.includes(field)).flatMap(({ label }) => about(label)));
+    const not_set = open.flatMap(({ label, problem }) => {
       const hits = about(label);
       hits.forEach((hit) => named.add(hit));
-      if (!hits.length) return [{ name: label, options: [], here: false }];
-      return hits.map(({ name, options }) => ({ name: hits.length > 1 ? name : label, options, here: true }));
+      if (!hits.length) return [{ name: label, options: [], problem: 'not_here' }];
+      return hits.map(({ name, options }) => ({
+        name: hits.length > 1 ? name : label, options, problem: hits.length > 1 ? 'unclear' : problem ?? 'no_such_option',
+      }));
     });
-    return { not_set, other_fields: fields.filter((field) => !named.has(field)).map(({ name, options, required }) => ({ name, options, required })) };
-  }
-
-  #finish(label, check) {
-    this.#open.delete(label);
-    this.#done.set(label, check);
-  }
-
-  #choose(choices, label, value) {
-    const { choice, options, near } = KeyferryForm.match(choices, label, value);
-    for (const entry of near) {
-      if (entry.open && entry.options.length) this.#seen.set(entry.names[0], entry.options.map((option) => option.names[0]));
-    }
-    if (options?.every((option) => option.picked())) {
-      this.#finish(label, () => options.every((option) => option.picked()));
-      return 'set';
-    }
-    const last = this.#tries.get(label) ?? { count: 0, time: -Infinity, options: null };
-    // Some menus take a chosen entry out of the list.
-    if (last.options?.every((option) => option.picked())) {
-      this.#finish(label, () => last.options.every((option) => option.picked()));
-      return 'set';
-    }
-    const now = Date.now();
-    if (now - last.time < KeyferryForm.PAUSE) return 'again';
-    const narrow = options ? undefined : near.flatMap((entry) => entry.options)
-      .filter((option) => option.names.some((name) => KeyferryForm.NARROW.test(name)) && !option.picked());
-    const closed = options ? undefined : near.find((entry) => entry.open && !entry.options.length);
-    if (last.count >= KeyferryForm.TRIES || !(options || closed || narrow.length === 1)) return 'none';
-    this.#tries.set(label, { count: last.count + 1, time: now, options });
-    if (options) {
-      // Entries of a closed menu often react already. If not, open it first.
-      if (last.count > 0) choice.open?.();
-      for (const option of options) if (!option.picked()) option.pick();
-    } else if (narrow.length === 1) {
-      narrow[0].pick();
-    } else {
-      closed.open();
-    }
-    return 'again';
-  }
-
-  static plain(text) {
-    return (text ?? '').replace(/[\s*:]+/g, ' ').trim().toLowerCase();
+    return { not_set, other_fields: fields.filter((field) => !named.has(field)).map(({ name, options, required, open }) => ({ name, options, required, open })) };
   }
 
   static byIds(element, attribute) {
+    const root = element.getRootNode();
     return (element.getAttribute(attribute) ?? '')
       .split(/\s+/)
       .filter(Boolean)
-      .map((id) => element.ownerDocument.getElementById(id))
+      .map((id) => root.getElementById?.(id) ?? element.ownerDocument.getElementById(id))
       .filter(Boolean);
   }
 
+  // The words of a label, without the field that may be inside of it. Cards have
+  // a title and an explanation, with nothing but a new line between them.
+  static wording(label, gap = ' ') {
+    const words = [];
+    const walk = (node) => {
+      if (node.nodeType === 3) words.push(node.data);
+      else if (node.nodeType === 1 && !node.matches('select,textarea,script,style,[role=listbox],[role=combobox]')) {
+        const block = !KeyferryForm.INLINE.test(node.localName);
+        if (block) words.push(gap);
+        node.childNodes.forEach(walk);
+        if (block) words.push(gap);
+      }
+    };
+    label.childNodes.forEach(walk);
+    return words.join('');
+  }
+  // The title of a card and what the agent gets to read: "title (explanation)".
+  static card(node) {
+    const parts = KeyferryForm.wording(node, '\n').split('\n').map(KeyferryDom.plain).filter(Boolean);
+    return parts.length > 1 ? { title: parts[0], text: `${parts[0]} (${parts.slice(1).join(' ')})` } : {};
+  }
+  static INLINE = /^(a|abbr|b|bdi|bdo|cite|code|em|font|i|kbd|label|mark|s|small|span|strong|sub|sup|svg|u|wbr)$/;
+
+  // Text right above or in front of a field that has no proper label.
+  static beside(control) {
+    for (let at = control, up = 0; at && up < 3; at = at.parentElement, up += 1) {
+      const before = at.previousElementSibling;
+      if (!before) continue;
+      if (before.matches('input,select,textarea,button') || before.querySelector('input,select,textarea,button')) return '';
+      const text = before.textContent.trim();
+      return text.length <= 60 ? text : '';
+    }
+    return '';
+  }
+
   static names(control) {
-    const labelled = KeyferryForm.byIds(control, 'aria-labelledby').map((label) => label.textContent);
-    return [
-      ...[...(control.labels ?? [])].map((label) => label.textContent),
+    const labelled = KeyferryForm.byIds(control, 'aria-labelledby').map((label) => KeyferryForm.wording(label));
+    const proper = [
+      ...[...(control.labels ?? [])].map((label) => KeyferryForm.wording(label)),
       ...labelled,
       labelled.join(' '),
       control.getAttribute('aria-label'),
+    ];
+    const text = control.matches(KeyferryForm.CONTROLS) && !['radio', 'checkbox'].includes(control.type);
+    return [
+      ...proper,
+      ...(proper.some((name) => name?.trim()) || !text ? [] : [KeyferryForm.beside(control)]),
       control.getAttribute('placeholder'),
       control.getAttribute('name'),
-    ].map(KeyferryForm.plain).filter(Boolean);
+    ].map(KeyferryDom.plain).filter(Boolean);
   }
 
   // An exact label wins. A label that only begins the same must be the only one.
   static find(controls, label) {
     const { wanted, heading } = KeyferryForm.split(label);
     if (heading) controls = controls.filter((control) => KeyferryForm.heading(control) === heading);
-    const exact = controls.find((control) => KeyferryForm.names(control).includes(wanted));
-    if (exact) return exact;
+    const exact = controls.filter((control) => KeyferryForm.names(control).includes(wanted));
+    if (exact.length) return exact.find((control) => control.checkVisibility()) ?? exact[0];
     const close = controls.filter((control) =>
       KeyferryForm.names(control).some((name) => name.startsWith(`${wanted} `)));
     return close.length === 1 ? close[0] : undefined;
@@ -212,43 +368,62 @@ globalThis.KeyferryForm = class KeyferryForm {
     return control.type === 'checkbox' || control.type === 'radio' ? control.checked : control.value;
   }
 
-  static set(control, value) {
+  static ON = /^(yes|true|on|ja)$/i;
+  static OFF = /^(no|false|off|nein)$/i;
+
+  // "90 days" also fits a field for a date.
+  static wantedText(control, value) {
+    const span = control.type === 'date' && value.match(/^(\d{1,4}) ?(day|tag|week|woche|month|monat|year|jahr)/i);
+    if (!span) return value;
+    const date = new Date();
+    const count = Number(span[1]);
+    const unit = span[2].toLowerCase();
+    if (/day|tag/.test(unit)) date.setDate(date.getDate() + count);
+    else if (/week|woche/.test(unit)) date.setDate(date.getDate() + 7 * count);
+    else if (/month|monat/.test(unit)) date.setMonth(date.getMonth() + count);
+    else date.setFullYear(date.getFullYear() + count);
+    return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((part) => String(part).padStart(2, '0')).join('-');
+  }
+
+  static option(control, value) {
+    return KeyferryForm.best([...control.options].filter((option) => !option.disabled)
+      .map((option) => ({ option, names: [KeyferryDom.plain(option.textContent), KeyferryDom.plain(option.value)].filter(Boolean) })), value)?.option;
+  }
+
+  static holds(control, value) {
+    const state = KeyferryForm.state(control);
+    if (typeof state === 'boolean') return (state ? KeyferryForm.ON : KeyferryForm.OFF).test(value);
+    if (control.tagName === 'SELECT') return KeyferryForm.option(control, value)?.selected === true;
+    // Some websites write it their own way: "My key" becomes "my-key".
+    const bare = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+    const wanted = KeyferryForm.wantedText(control, value);
+    return state === wanted || (bare(wanted) !== '' && bare(state) === bare(wanted));
+  }
+
+  // How to set it, if the value fits the field at all.
+  static setter(control, value) {
     if (typeof KeyferryForm.state(control) === 'boolean') {
-      const on = /^(yes|true|on)$/i.test(value);
-      if (!on && !/^(no|false|off)$/i.test(value)) return false;
-      if (KeyferryForm.state(control) !== on) control.click();
-      return KeyferryForm.state(control) === on;
+      return KeyferryForm.ON.test(value) || KeyferryForm.OFF.test(value) ? (way) => (way ? KeyferryDom.press(control, way) : control.click()) : undefined;
     }
-    let next = value;
-    if (control.tagName === 'SELECT') {
-      const options = [...control.options].filter((option) => !option.disabled)
-        .map((option) => ({ option, names: [KeyferryForm.plain(option.textContent), KeyferryForm.plain(option.value)].filter(Boolean) }));
-      const found = KeyferryForm.best(options, value);
-      if (!found) return false;
-      next = found.option.value;
-    }
-    KeyferryForm.write(control, next);
-    return control.value === next;
+    if (control.tagName !== 'SELECT') return () => KeyferryForm.write(control, KeyferryForm.wantedText(control, value));
+    const option = KeyferryForm.option(control, value);
+    return option && (() => KeyferryForm.write(control, option.value));
   }
 
   // Frameworks replace the setter on the element; the one of its class still works.
+  // Many check a field only once it was entered and left.
   static write(control, value) {
+    const tell = (type, make = FocusEvent, more = {}) => control.dispatchEvent(new make(type, { composed: true, ...more }));
+    tell('focus');
+    tell('focusin', FocusEvent, { bubbles: true });
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(control), 'value').set.call(control, value);
-    for (const event of ['input', 'change']) control.dispatchEvent(new Event(event, { bubbles: true }));
+    tell('input', InputEvent, { bubbles: true, inputType: 'insertText', data: value });
+    tell('change', Event, { bubbles: true });
+    tell('blur');
+    tell('focusout', FocusEvent, { bubbles: true });
   }
 
   // --- Choices: one name, several options -----------------------------------
-
-  // Self-made menus listen to different events, so they get all of a real click.
-  static press(element) {
-    const at = { bubbles: true, cancelable: true, composed: true, button: 0 };
-    const mouse = { ...at, pointerId: 1, pointerType: 'mouse', isPrimary: true };
-    element.dispatchEvent(new PointerEvent('pointerdown', { ...mouse, buttons: 1 }));
-    element.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1 }));
-    element.dispatchEvent(new PointerEvent('pointerup', mouse));
-    element.dispatchEvent(new MouseEvent('mouseup', at));
-    element.click();
-  }
 
   static choices(root) {
     const groups = new Map();
@@ -256,66 +431,98 @@ globalThis.KeyferryForm = class KeyferryForm {
       if (!groups.has(key)) groups.set(key, { box, options: [], names: KeyferryForm.groupNames(box) });
       groups.get(key).options.push(option);
     };
-    for (const input of root.querySelectorAll('input[type=radio],input[type=checkbox]')) {
+    for (const input of KeyferryDom.all(root, 'input[type=radio],input[type=checkbox]')) {
       if (input.disabled) continue;
-      const box = input.closest(KeyferryForm.GROUPS);
+      const box = KeyferryDom.closest(input, KeyferryForm.GROUPS);
       if (!box && input.type === 'checkbox') continue;
-      const names = [...KeyferryForm.names(input), KeyferryForm.plain(input.value)].filter(Boolean);
+      const { title, text } = KeyferryForm.card(input.labels?.[0] ?? input);
+      const names = [title, ...KeyferryForm.names(input), KeyferryDom.plain(input.value)].filter(Boolean);
       const key = input.type === 'radio' && input.name ? `${input.form?.id}/${input.name}` : box ?? input.parentElement;
-      add(key, box ?? input.parentElement, { names, pick: () => input.click(), picked: () => input.checked });
+      add(key, box ?? input.parentElement, { names, text, single: input.type === 'radio', pick: () => input.click(), picked: () => input.isConnected && input.checked });
     }
-    for (const item of root.querySelectorAll(KeyferryForm.ITEMS)) {
-      if (item.matches('input,[aria-disabled=true]')) continue;
-      const box = item.parentElement?.closest(KeyferryForm.GROUPS);
+    for (const item of KeyferryDom.all(root, KeyferryForm.ITEMS)) {
+      if (item.matches('input,[aria-disabled=true],:disabled')) continue;
+      const box = item.parentElement && (KeyferryDom.closest(item.parentElement, KeyferryForm.GROUPS) ?? KeyferryForm.together(item));
       if (box) add(box, box, KeyferryForm.item(item));
     }
-    const menus = [...root.querySelectorAll(KeyferryForm.MENUS)]
+    const menus = KeyferryDom.all(root, KeyferryForm.MENUS)
       .filter((menu) => !menu.matches(':disabled,[aria-disabled=true]'))
       .map((menu) => KeyferryForm.menu(menu, root));
     return [...groups.values(), ...menus].map((choice) => ({ ...choice, heading: KeyferryForm.heading(choice.box) }));
   }
 
+  // Cards next to each other, although nothing says that they belong together.
+  static together(item) {
+    const kind = item.matches('[role=radio]') ? '[role=radio]' : item.matches('button[aria-pressed]') ? 'button[aria-pressed]' : undefined;
+    if (!kind) return null;
+    for (let at = item.parentElement, up = 0; at && up < 3; at = at.parentElement, up += 1) {
+      if (at.querySelectorAll(kind).length > 1) return at;
+    }
+    return null;
+  }
+
+  static on(item) {
+    return ['aria-checked', 'aria-pressed'].some((name) => item.getAttribute(name) === 'true') || item.getAttribute('data-state') === 'checked';
+  }
+
   static item(item) {
-    const names = [KeyferryForm.plain(item.textContent), ...KeyferryForm.names(item)].filter(Boolean);
+    const { title, text } = KeyferryForm.card(item);
+    const names = [title, KeyferryDom.plain(KeyferryForm.wording(item)), ...KeyferryForm.names(item)].filter(Boolean);
     const scope = item.closest('fieldset,form');
-    const same = (node) => KeyferryForm.plain(node.textContent) === names[0];
+    const same = (node) => (KeyferryForm.card(node).title ?? KeyferryDom.plain(KeyferryForm.wording(node))) === names[0];
     return {
       names,
-      pick: () => KeyferryForm.press(item),
+      text,
+      single: item.matches('[role=radio],[role=menuitemradio],button[aria-pressed]'),
+      pick: (way) => KeyferryDom.press(item, way),
       picked: () => {
         const now = item.isConnected && same(item)
           ? item
           : [...(scope?.querySelectorAll(KeyferryForm.ITEMS) ?? [])].find(same);
-        if (now) return now.getAttribute('aria-checked') === 'true';
-        return Boolean(scope?.isConnected) && KeyferryForm.plain(scope.textContent).includes(names[0]);
+        if (now) return KeyferryForm.on(now);
+        // Some lists take a chosen entry out and show it somewhere else.
+        return Boolean(scope?.isConnected) && KeyferryDom.plain(scope.textContent).includes(names[0]);
       },
     };
   }
 
   static menu(menu, root) {
     const lists = [...KeyferryForm.byIds(menu, 'aria-controls'), ...KeyferryForm.byIds(menu, 'aria-owns')];
+    const expanded = () => menu.getAttribute('aria-expanded') === 'true';
     // Never a plain menuitem: that is a command such as "Delete", not a choice.
     const inside = (list) => [...list.querySelectorAll('[role=option],[role=menuitemradio]')];
     let entries = lists.flatMap(inside);
-    if (!entries.length && menu.getAttribute('aria-expanded') === 'true') {
-      const shown = [...root.querySelectorAll('[role=listbox],[role=menu]')].filter((list) => inside(list).length);
-      if (shown.length === 1) entries = inside(shown[0]);
+    if (!entries.length && expanded()) {
+      const shown = KeyferryDom.all(root, '[role=listbox],[role=menu]').filter((list) => inside(list).length && KeyferryDom.visible(list));
+      if (shown.length === 1) {
+        entries = inside(shown[0]);
+        lists.push(shown[0]);
+      }
     }
     const text = () => {
-      if (menu.tagName === 'INPUT') return KeyferryForm.plain(menu.value);
+      if (menu.tagName === 'INPUT') return KeyferryDom.plain(menu.value);
       const copy = menu.cloneNode(true);
       for (const list of copy.querySelectorAll('[role=listbox],[role=menu]')) list.remove();
-      return KeyferryForm.plain(copy.textContent);
+      return KeyferryDom.plain(copy.textContent);
     };
+    // The button may show only the first words of an entry.
+    const says = (name) => { const now = text(); return now !== '' && (now === name || (now.length > 3 && name.startsWith(`${now} `))); };
     return {
       box: menu,
       names: KeyferryForm.names(menu),
       options: entries.filter((entry) => entry.getAttribute('aria-disabled') !== 'true').map((entry) => {
-        const names = [KeyferryForm.plain(entry.textContent), KeyferryForm.plain(entry.getAttribute('data-value'))]
-          .filter(Boolean);
-        return { names, pick: () => KeyferryForm.press(entry), picked: () => menu.isConnected && text() === names[0] };
+        const names = [KeyferryDom.plain(entry.textContent), KeyferryDom.plain(entry.getAttribute('data-value'))].filter(Boolean);
+        return {
+          names,
+          pick: (way) => KeyferryDom.press(entry, way),
+          picked: () => menu.isConnected && (says(names[0]) || (entry.isConnected && KeyferryForm.on(entry))),
+        };
       }),
-      open: () => { if (menu.getAttribute('aria-expanded') !== 'true') KeyferryForm.press(menu); },
+      expanded,
+      shows: (chosen) => chosen.every((names) => says(names[0])),
+      search: () => (menu.tagName === 'INPUT' ? menu
+        : [...lists, menu].map((list) => (list.parentElement ?? list).querySelector('input:not([type=checkbox],[type=radio],[type=hidden])')).find(Boolean)),
+      open: (way) => { if (!expanded()) KeyferryDom.press(menu, way); },
     };
   }
 
@@ -323,15 +530,15 @@ globalThis.KeyferryForm = class KeyferryForm {
     const names = KeyferryForm.names(box);
     const legend = box.closest('fieldset')?.querySelector('legend')?.textContent;
     const summary = box.closest('details')?.querySelector('summary')?.textContent;
-    return [...names, ...[legend, summary].map(KeyferryForm.plain).filter(Boolean)];
+    return [...names, ...[legend, summary].map(KeyferryDom.plain).filter(Boolean)];
   }
 
   // The headline that a human would read above it.
   static heading(box) {
-    for (let at = box; at && at !== box.ownerDocument.body; at = at.parentElement) {
+    for (let at = box; at && at !== box.ownerDocument.body; at = KeyferryDom.parent(at)) {
       for (let before = at.previousElementSibling; before; before = before.previousElementSibling) {
         const headings = before.matches('h1,h2,h3,h4,h5,h6') ? [before] : [...before.querySelectorAll('h1,h2,h3,h4,h5,h6')];
-        if (headings.length) return KeyferryForm.plain(headings.at(-1).textContent);
+        if (headings.length) return KeyferryDom.plain(headings.at(-1).textContent);
       }
     }
     return '';
@@ -343,8 +550,9 @@ globalThis.KeyferryForm = class KeyferryForm {
 
   // The same text, or the only option that begins with it or has all of its words.
   static best(options, text) {
-    const wanted = KeyferryForm.plain(text);
-    const exact = options.find((option) => option.names.includes(wanted));
+    const wanted = KeyferryDom.plain(text);
+    const exact = options.find((option) => option.names.includes(wanted)) ??
+      options.find((option) => option.text && wanted.startsWith(`${option.names[0]} (`));
     if (exact) return exact;
     const words = KeyferryForm.words(wanted);
     if (!words.length) return undefined;
@@ -361,8 +569,8 @@ globalThis.KeyferryForm = class KeyferryForm {
 
   // "Organizations › Permissions" is the field under that heading.
   static split(label) {
-    const parts = label.split(/\s[›>]\s/).map(KeyferryForm.plain);
-    return parts.length === 2 && parts.every(Boolean) ? { heading: parts[0], wanted: parts[1] } : { wanted: KeyferryForm.plain(label) };
+    const parts = label.split(/\s[›>]\s/).map(KeyferryDom.plain);
+    return parts.length === 2 && parts.every(Boolean) ? { heading: parts[0], wanted: parts[1] } : { wanted: KeyferryDom.plain(label) };
   }
 
   static ways(label) {
@@ -399,8 +607,8 @@ globalThis.KeyferryForm = class KeyferryForm {
       const named = choices.filter(way);
       const hits = named.map((choice) => ({ choice, options: KeyferryForm.offered(choice, value) }))
         .filter(({ options }) => options);
-      if (hits.length === 1) return { ...hits[0], near };
-      if (hits.length > 1) return { near: [] };
+      if (hits.length === 1) return { ...hits[0], near: [...near, hits[0].choice] };
+      if (hits.length > 1) return { near: [], several: true };
       near.push(...named.filter((choice) => !near.includes(choice)));
     }
     return { near };

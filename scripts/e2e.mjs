@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
 import readline from 'node:readline';
+import { sites } from './e2e-sites.mjs';
 
 const repo = path.resolve(import.meta.dirname, '..');
 const cleanups = [];
@@ -211,7 +212,8 @@ async function fakeGithub(kind, tls) {
     const { pathname } = new URL(req.url, 'https://github.com');
     const html = (body) => res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(body);
     const json = (value) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
-    if (pathname === '/keys') html(DASHBOARD);
+    if (sites[pathname]) { (state.visits ??= []).push(pathname); html(sites[pathname]); }
+    else if (pathname === '/keys') html(DASHBOARD);
     else if (pathname === '/tokens') html(LIST);
     else if (pathname === '/wiped') { state.wiped = true; res.end(); }
     else if (pathname === '/tokens/new') html(TOKENS);
@@ -418,7 +420,8 @@ const scenarios = {
 };
 
 // Clicks a button of the panel like a mouse does. Scripts cannot do that, not even ours.
-async function clickPanel(stack, label, copyFirst, tab) {
+// A tab of the test's Chrome, the way a human uses it: only real input events.
+async function attach(stack, tab) {
   const [port] = fs.readFileSync(path.join(stack.profile ?? path.join(stack.base, 'chrome-profile'), 'DevToolsActivePort'), 'utf8').split('\n');
   const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
   const page = targets.find(({ id, type, url }) => type === 'page' && (!tab || id === tab) && url.startsWith('https://') && !url.endsWith('?mine'));
@@ -427,29 +430,49 @@ async function clickPanel(stack, label, copyFirst, tab) {
   const replies = new Map();
   let id = 0;
   socket.onmessage = ({ data }) => { const reply = JSON.parse(data); replies.get(reply.id)?.(reply.result); };
-  const call = (method, params = {}) => new Promise((resolve) => { replies.set(++id, resolve); socket.send(JSON.stringify({ id, method, params })); });
+  const call = (method, params = {}) => new Promise((resolve, reject) => {
+    setTimeout(() => reject(new Error(`no answer from the tab: ${method} ${params.expression ?? params.type ?? ''}`)), 10_000);
+    replies.set(++id, resolve);
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+  const run = async (expression, userGesture = false) => (await call('Runtime.evaluate', { expression, userGesture, awaitPromise: true, returnByValue: true })).result.value;
+  const point = async (x, y) => {
+    const at = { x, y, button: 'left', clickCount: 1 };
+    await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...at });
+    await call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at });
+  };
   const text = (node) => (node.nodeValue ?? '') + (node.children ?? []).map(text).join('');
-  const find = (node, inside) => {
-    if (inside && node.nodeName === 'BUTTON' && text(node) === label) return node;
-    for (const root of node.shadowRoots ?? []) { const hit = find(root, inside || root.shadowRootType === 'closed'); if (hit) return hit; }
-    for (const child of node.children ?? []) { const hit = find(child, inside); if (hit) return hit; }
+  const find = (node, fits, inside) => {
+    if (inside && fits(node)) return node;
+    for (const root of node.shadowRoots ?? []) { const hit = find(root, fits, inside || root.shadowRootType === 'closed'); if (hit) return hit; }
+    for (const child of node.children ?? []) { const hit = find(child, fits, inside); if (hit) return hit; }
     return null;
   };
-  try {
-    if (tab) await call('Page.bringToFront');
-    if (copyFirst) {
-      const { result } = await call('Runtime.evaluate', { expression: 'copyKey()', userGesture: true });
-      if (!result.value) throw new Error('the page could not copy');
-    }
+  const panel = async (fits) => find((await call('DOM.getDocument', { depth: -1, pierce: true })).root, fits, false);
+  return {
+    call, run, point,
+    front: () => call('Page.bringToFront'),
+    close: () => socket.close(),
+    click: async (selector) => point(...await until(selector, () => run(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) return null; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return r.width ? [r.x + r.width / 2, r.y + r.height / 2] : null; })()`))),
+    panel: async () => text((await panel((node) => node.nodeName === 'SECTION' || node.nodeName === 'DIV')) ?? {}),
     // It may be in the document before it is drawn.
-    const quad = await until(`button "${label}"`, async () => {
-      const button = find((await call('DOM.getDocument', { depth: -1, pierce: true })).root, false);
-      return button && (await call('DOM.getContentQuads', { nodeId: button.nodeId }))?.quads?.[0];
-    });
-    const point = { x: (quad[0] + quad[4]) / 2, y: (quad[1] + quad[5]) / 2, button: 'left', clickCount: 1 };
-    await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
-    await call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
-  } finally { socket.close(); }
+    press: async (label) => {
+      const quad = await until(`button "${label}"`, async () => {
+        const button = await panel((node) => node.nodeName === 'BUTTON' && text(node) === label);
+        return button && (await call('DOM.getContentQuads', { nodeId: button.nodeId }))?.quads?.[0];
+      });
+      await point((quad[0] + quad[4]) / 2, (quad[1] + quad[5]) / 2);
+    },
+  };
+}
+
+async function clickPanel(stack, label, copyFirst, tab) {
+  const page = await attach(stack, tab);
+  try {
+    if (tab) await page.front();
+    if (copyFirst && !await page.run('copyKey()', true)) throw new Error('the page could not copy');
+    await page.press(label);
+  } finally { page.close(); }
 }
 
 async function website(kind, stack, { host = SHOP, key = {}, file = {}, value, click }) {
@@ -693,11 +716,239 @@ scenarios.fullauto = async (stack) => {
   check(kind, 'the new key is stored, not the one from before', listed.request.status === 'stored' && stdout.startsWith(sha256(value)));
 };
 
+// --- the user, the agent and Keyferry on the same page -----------------------
+
+const digest = async (stack, name) => (await stack.tool('run_with_secrets', {
+  argv: ['/bin/sh', '-c', 'printf %s "$KEY" | /usr/bin/shasum -a 256'], env: { KEY: name },
+})).stdout.slice(0, 64);
+const ended = async (stack, id, ms = 30_000) => {
+  let last;
+  try {
+    return await until('request ends', async () => {
+      ({ request: last } = await waitFor(stack, id));
+      return last.status !== 'pending' && last.status;
+    }, ms);
+  } catch (error) {
+    throw new Error(`${error.message}: ${JSON.stringify(last.page)}`);
+  }
+};
+const tabOf = (pages, part) => until(`tab ${part}`, async () => (await pages()).find(({ url }) => url.includes(part)));
+
+// The website asks something in between. The agent must hear about it at once.
+async function choice(stack, auto) {
+  const { kind } = stack;
+  const { bridge, pages } = await everydayChrome(stack);
+  if (auto) bridge({ type: 'SetFullAuto', on: true });
+  const value = `sk_${'test'}_${alnum(40)}`;
+  stack.state.tokens.push(value);
+  stack.state.key = { show: value };
+  const ask = (fill) => stack.tool('request_secret', { name: 'pay-key', url: `https://${SHOP}/apikeys`, fill });
+  const { request_id: id } = await ask({ 'Key name': 'shop' });
+  const tab = await tabOf(pages, '/apikeys');
+  if (!auto) await clickPanel(stack, 'Create key for me', false, tab.targetId);
+  const begin = Date.now();
+  const { request: open } = await until('question', async () => {
+    const reply = await waitFor(stack, id);
+    return reply.request.page?.other_fields?.length && reply;
+  }, 20_000);
+  const [question] = open.page.other_fields;
+  check(kind, `the agent hears about the question after ${Math.round((Date.now() - begin) / 1000)} s`, Date.now() - begin < 15_000
+    && question.name === 'choose how you will use this key' && question.open && question.options.length === 3);
+  check(kind, 'nothing is chosen without the agent', stack.state.forms === undefined);
+  await ask({ 'Key name': 'shop', 'Choose how you will use this key': 'Building your own integration' });
+  check(kind, 'key stored', await ended(stack, id) === 'stored' && await digest(stack, 'pay-key') === sha256(value));
+  const { form } = stack.state;
+  check(kind, `the right card and one key ${JSON.stringify(form)}`, form.use === 'Building your own integration' && form.name === 'shop' && form.clicks === 1 && form.opened === 1);
+}
+scenarios.choice = (stack) => choice(stack, true);
+scenarios.choiceclick = (stack) => choice(stack, false);
+
+// The user scrolls, clicks around, opens another tab, follows a link and reloads.
+scenarios.disturbed = async (stack) => {
+  const kind = 'disturbed';
+  const { bridge, call, pages } = await everydayChrome(stack);
+  bridge({ type: 'SetFullAuto', on: true });
+  const value = alnum(40);
+  stack.state.tokens.push(value);
+  stack.state.key = { copy: value };
+  const { request_id: id } = await stack.tool('request_secret', {
+    name: 'edge-key', url: `https://${SHOP}/profile/api-tokens`, fill: { 'Token name': 'shop', Access: 'Read' },
+  });
+  const { targetId } = await tabOf(pages, '/profile/api-tokens');
+  // Input gets lost in a tab that is just changing from one website to another.
+  await until('the page', () => stack.state.visits);
+  await sleep(1000);
+  const page = await attach(stack, targetId);
+  await page.front();
+  for (let round = 0; round < 4; round += 1) {
+    await page.point(20, 440); // Not on Keyferry's panel.
+    await sleep(250);
+  }
+  await page.click('a[href="/elsewhere"]');
+  await until('the other page', () => stack.state.visits.includes('/elsewhere'));
+  const other = await call('Target.createTarget', { url: 'about:blank' });
+  await sleep(1500);
+  await call('Target.closeTarget', other);
+  await page.front();
+  await until('Keyferry goes back', () => stack.state.visits.filter((visit) => visit === '/profile/api-tokens').length > 1, 25_000);
+  await page.call('Page.reload');
+  check(kind, 'key stored all the same', await ended(stack, id) === 'stored' && await digest(stack, 'edge-key') === sha256(value));
+  const { form } = stack.state;
+  check(kind, `one key with the right access ${JSON.stringify(form)}`, form.name === 'shop' && form.access === 'Read' && form.clicks === 1 && stack.state.forms === 1);
+  check(kind, 'nothing got to the clipboard', await page.run('leaked') === 0);
+  page.close();
+};
+
+// The user has to sign in first and ends up on another page.
+scenarios.signin = async (stack) => {
+  const kind = 'signin';
+  const { bridge, pages } = await everydayChrome(stack);
+  bridge({ type: 'SetFullAuto', on: true });
+  const value = `sk_${'test'}_${alnum(40)}`;
+  stack.state.tokens.push(value);
+  stack.state.key = { show: value };
+  const { request_id: id } = await stack.tool('request_secret', { name: 'home-key', url: `https://${SHOP}/account/keys`, fill: { Name: 'shop' } });
+  const { targetId } = await tabOf(pages, '/login');
+  const { request: open } = await until('the agent hears about it', async () => {
+    const reply = await waitFor(stack, id);
+    return reply.request.page?.state === 'sign_in' && reply;
+  });
+  check(kind, 'the agent learns that the user has to sign in', open.next_step.includes('sign in') && !open.page.buttons);
+  const page = await attach(stack, targetId);
+  await page.front();
+  await page.click('#in');
+  check(kind, 'key stored', await ended(stack, id) === 'stored' && await digest(stack, 'home-key') === sha256(value));
+  check(kind, 'nothing pressed on the way', stack.state.forms === 1 && stack.state.form.name === 'shop' && stack.state.visits.includes('/home'));
+  page.close();
+};
+
+// The agent fills in the form, Keyferry only does the last step.
+scenarios.handoff = async (stack) => {
+  const kind = 'handoff';
+  const { call, pages } = await everydayChrome(stack);
+  const value = alnum(40);
+  stack.state.tokens.push(value);
+  stack.state.key = { copy: value };
+  // The agent does the form by itself, with its own browser tools.
+  await call('Target.createTarget', { url: `https://${SHOP}/elsewhere` });
+  const { targetId } = await call('Target.createTarget', { url: `https://${SHOP}/profile/api-tokens` });
+  const page = await attach(stack, targetId);
+  await page.click('#n');
+  await page.call('Input.insertText', { text: 'by-agent' });
+  await page.click('[value=Edit]');
+  await page.click('#next');
+  await until('last page', () => page.run(`Boolean(document.getElementById('go'))`));
+  await call('Target.createTarget', { url: 'about:blank' });
+  const { request_id: id, next_step: next } = await stack.tool('request_secret', { name: 'edge-key', url: `https://${SHOP}/profile/api-tokens`, prepared: true });
+  check(kind, 'the agent learns who presses the button', next.includes('Create key'));
+  await page.press('Create key');
+  check(kind, 'key stored', await ended(stack, id) === 'stored' && await digest(stack, 'edge-key') === sha256(value));
+  const { form, visits } = stack.state;
+  check(kind, `the form of the agent, sent once ${JSON.stringify(form)}`, form.name === 'by-agent' && form.access === 'Edit' && form.clicks === 1
+    && visits.filter((visit) => visit === '/profile/api-tokens').length === 1);
+  await until('tab closed', async () => !(await pages()).some(({ url }) => url.includes('/profile/api-tokens')));
+  check(kind, 'other tabs stay open', (await pages()).some(({ url }) => url.includes('/elsewhere')));
+};
+
+// Nobody uses Keyferry's panel: the user creates and copies the key as always.
+scenarios.usercopy = async (stack) => {
+  const kind = 'usercopy';
+  const { pages } = await everydayChrome(stack);
+  const value = alnum(40);
+  stack.state.tokens.push(value);
+  stack.state.key = { copy: value };
+  const { request_id: id } = await stack.tool('request_secret', {
+    name: 'edge-key', url: `https://${SHOP}/profile/api-tokens`, fill: { 'Token name': 'shop', Access: 'Read' },
+  });
+  const { targetId } = await tabOf(pages, '/profile/api-tokens');
+  const page = await attach(stack, targetId);
+  await until('form filled in', () => page.run(`document.querySelector('[value=Read]')?.checked && at('n').value === 'shop'`));
+  await page.click('#next');
+  await page.click('#go');
+  await page.click('#c');
+  check(kind, 'key stored', await ended(stack, id) === 'stored' && await digest(stack, 'edge-key') === sha256(value));
+  check(kind, 'created once', stack.state.forms === 1);
+  page.close();
+};
+
+// A key that is useless without the value next to it.
+scenarios.pair = async (stack) => {
+  const kind = 'pair';
+  const { bridge } = await everydayChrome(stack);
+  bridge({ type: 'SetFullAuto', on: true });
+  const [accessId, secret] = [alnum(32), alnum(48)].map((text) => `a1${text}`);
+  stack.state.tokens.push(accessId, secret);
+  stack.state.key = { id: accessId, secret };
+  const ask = (more) => stack.tool('request_secret', { name: 'r2-secret', url: `https://${SHOP}/r2/tokens`, fill: { 'Token name': 'shop' }, ...more });
+  const { request_id: id } = await ask();
+  const { request: open } = await until('labels', async () => {
+    const reply = await waitFor(stack, id);
+    return reply.request.page?.state === 'several_keys' && reply;
+  }, 30_000);
+  check(kind, `the agent learns the labels ${JSON.stringify(open.page.values)}`, ['access key id', 'secret access key'].every((label) => open.page.values.includes(label)));
+  await ask({ take: 'Secret Access Key', also: { 'r2-id': 'Access Key ID' } });
+  check(kind, 'both values stored', await ended(stack, id) === 'stored'
+    && await digest(stack, 'r2-secret') === sha256(secret) && await digest(stack, 'r2-id') === sha256(accessId));
+  check(kind, 'no second key was created', stack.state.forms === 1);
+};
+
+// Everything that needs no website.
+scenarios.local = async (stack) => {
+  const kind = 'local';
+  const values = { STRIPE_SECRET_KEY: `sk_${'test'}_${alnum(40)}`, DB_PASSWORD: alnum(24) };
+  const work = fs.mkdtempSync('/private/tmp/kf-env-');
+  cleanups.push(() => fs.rmSync(work, { recursive: true, force: true }));
+  const env = path.join(work, '.env');
+  fs.writeFileSync(env, `PORT=3000\nSTRIPE_SECRET_KEY=${values.STRIPE_SECRET_KEY}\nexport DB_PASSWORD="${values.DB_PASSWORD}"\n`);
+  stack.state.tokens.push(...Object.values(values));
+  const imported = await stack.tool('import_env_file', { path: env, prefix: 'shop', project: 'Shop' });
+  check(kind, '.env imported, only names returned', imported.stored.STRIPE_SECRET_KEY === 'shop-stripe-secret-key'
+    && imported.stored.DB_PASSWORD === 'shop-db-password' && imported.left_out.join() === 'PORT' && fs.existsSync(env));
+  check(kind, 'the values are right', await digest(stack, 'shop-stripe-secret-key') === sha256(values.STRIPE_SECRET_KEY) && await digest(stack, 'shop-db-password') === sha256(values.DB_PASSWORD));
+
+  const again = await stack.tool('import_env_file', { path: env, prefix: 'shop' });
+  check(kind, 'a second time changes nothing', Object.keys(again.stored).length === 0 && Object.keys(again.failed).length === 2);
+
+  await stack.tool('generate_secret', { name: 'jwt', kind: 'base64url', length: 48 });
+  const { stdout: size } = await stack.tool('run_with_secrets', { argv: ['/bin/sh', '-c', 'printf %s "$KEY" | /usr/bin/wc -c'], env: { KEY: 'jwt' } });
+  check(kind, 'random value created', Number(size) === 64);
+
+  // A command that creates a key.
+  const made = path.join(work, 'answer.json');
+  const [first, second] = [alnum(40), alnum(40)];
+  stack.state.tokens.push(first, second);
+  fs.writeFileSync(made, JSON.stringify({ id: 7, credentials: [{ secret: first }], other: second }));
+  const kept = await stack.tool('run_with_secrets', { argv: ['/bin/cat', made], store_output: { secrets: { 'new-key': 'credentials.0.secret', 'new-other': 'other' }, project: 'Shop' } });
+  check(kind, 'output goes into the vault, not to the agent', kept.stdout === '' && kept.stored.join() === 'new-key,new-other'
+    && await digest(stack, 'new-key') === sha256(first) && await digest(stack, 'new-other') === sha256(second));
+  const whole = await stack.tool('run_with_secrets', { argv: ['/bin/cat', made], store_output: { secrets: { whole: 'wrong.place' } } });
+  check(kind, 'nothing is lost if the place is wrong', whole.stored.join() === 'whole' && whole.fields.includes('credentials.0.secret'));
+  const part = await stack.tool('run_with_secrets', { argv: ['/bin/sh', '-c', 'cat "$OUTPUT"'], env: { OUTPUT: 'whole' }, as_files: ['OUTPUT'], store_output: { secrets: { part: 'credentials.0.secret' } } });
+  check(kind, 'and can be taken apart later', part.stored.join() === 'part' && await digest(stack, 'part') === sha256(first));
+  const failed = await stack.tool('run_with_secrets', { argv: ['/bin/sh', '-c', `cat ${made}; exit 3`], store_output: { secrets: { never: '' } } });
+  check(kind, 'a failed command stores and shows nothing', failed.exit_code === 3 && failed.stdout === '' && failed.stored.length === 0);
+
+  // The user downloaded the key in a browser that Keyferry cannot see.
+  fs.writeFileSync(stack.env.KEYFERRY_TEST_OPEN, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  execFileSync(stack.binary, ['raw-request'], { env: stack.env, input: JSON.stringify({ type: 'SetBrowser', browser: 'default' }) });
+  const { request_id: id } = await stack.tool('request_secret', { name: 'apple', url: `https://${APPLE}/keys`, project: 'Shop' });
+  const pem = `-----BEGIN ${'PRIVATE'} KEY-----\n${alnum(64)}\n-----END ${'PRIVATE'} KEY-----\n`;
+  stack.state.tokens.push(pem.split('\n')[1]);
+  const download = path.join(work, 'AuthKey_ABC123DEF4.p8');
+  fs.writeFileSync(download, pem);
+  await stack.tool('store_secret_file', { name: 'apple', path: download });
+  const { secrets, request } = await waitFor(stack, id);
+  const apple = secrets.find(({ name }) => name === 'apple');
+  check(kind, 'a file finishes the open request', request.status === 'stored' && apple.project === 'Shop' && apple.note === 'Key ID: ABC123DEF4' && !fs.existsSync(download));
+};
+
 async function runScenario(name, tls, source) {
   try {
     const stack = await startStack(name, tls, source);
     stack.kind = name;
-    await scenarios[name](stack);
+    let timer;
+    const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('took too long')), 100_000); });
+    await Promise.race([scenarios[name](stack), late]).finally(() => clearTimeout(timer));
     findLeaks(stack, name);
     if (name === 'turbo') {
       const exited = new Promise((resolve) => stack.daemon.once('exit', resolve));
@@ -726,7 +977,7 @@ try {
   const source = path.join(target, 'debug/keyferry');
   const only = process.argv.slice(2);
   const queue = Object.keys(scenarios).filter((name) => only.length === 0 || only.includes(name));
-  await Promise.all(Array.from({ length: 3 }, async () => {
+  await Promise.all(Array.from({ length: 5 }, async () => {
     for (let name = queue.shift(); name; name = queue.shift()) await runScenario(name, tls, source);
   }));
 } catch (error) {

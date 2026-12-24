@@ -271,7 +271,7 @@ impl Redactor {
             .into_owned()
     }
 
-    pub fn finish(&self, captured: Captured) -> (String, bool) {
+    pub fn finish(&self, captured: &Captured) -> (String, bool) {
         let (end, rest) = if captured.cut {
             (captured.bytes.len().saturating_sub(self.guard), "")
         } else {
@@ -307,12 +307,18 @@ fn redact_generic(output: &mut Vec<u8>, input: &[u8], end: usize) {
     output.extend_from_slice(&input[position..end]);
 }
 
+#[derive(Default)]
 pub struct Captured {
     bytes: Zeroizing<Vec<u8>>,
     cut: bool,
 }
 
 impl Captured {
+    /// All of it, unless it was cut off or is no text.
+    pub fn text(&self) -> Option<&str> {
+        std::str::from_utf8(&self.bytes).ok().filter(|_| !self.cut)
+    }
+
     pub fn read(mut source: impl Read) -> std::io::Result<Self> {
         let mut bytes = Zeroizing::new(Vec::with_capacity(INPUT_LIMIT));
         let mut chunk = Zeroizing::new([0; 8192]);
@@ -461,7 +467,7 @@ mod tests {
         let redactor = Redactor::from_values([("test", VALUE)]).unwrap();
         let finish = |text: &[u8]| {
             redactor
-                .finish(Captured {
+                .finish(&Captured {
                     bytes: Zeroizing::new(text.to_vec()),
                     cut: false,
                 })
@@ -500,7 +506,7 @@ mod tests {
         let mut bytes = Vec::from(b"prefix:".as_slice());
         bytes.extend_from_slice(VALUE);
         bytes.resize(8 + redactor.guard, b'.');
-        let (output, truncated) = redactor.finish(Captured {
+        let (output, truncated) = redactor.finish(&Captured {
             bytes: Zeroizing::new(bytes),
             cut: true,
         });
@@ -511,11 +517,11 @@ mod tests {
         bytes.extend_from_slice(VALUE);
         let captured = Captured::read(bytes.as_slice()).unwrap();
         assert!(captured.cut);
-        let (_, truncated) = redactor.finish(captured);
+        let (_, truncated) = redactor.finish(&captured);
         assert!(truncated);
 
         let chars = "€".repeat(OUTPUT_LIMIT / 3 + 1);
-        let (output, truncated) = redactor.finish(Captured::read(chars.as_bytes()).unwrap());
+        let (output, truncated) = redactor.finish(&Captured::read(chars.as_bytes()).unwrap());
         assert!(truncated);
         assert_eq!(output.len(), OUTPUT_LIMIT - 1);
     }

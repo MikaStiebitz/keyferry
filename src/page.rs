@@ -32,44 +32,67 @@ pub enum PageState {
     Elsewhere,
     /// The page asks for a password or a code.
     SignIn,
+    /// Nobody sees the page, and it does not react like that.
+    Background,
     /// Some of the named fields are not set.
     FieldsNotSet,
+    /// The page asks something that the request does not answer.
+    Unanswered,
+    /// Without full auto, the user has to let Keyferry go on once.
+    NeedsClick,
     /// Everything is set, but no button to go on is clear.
     NoButton,
     /// The button was pressed, and the form is still there.
     NotAccepted,
     /// The button was pressed. The key should appear.
     Created,
+    /// It should have appeared by now.
+    KeyNotSeen,
+    /// The page shows several values, and it is not clear which one is meant.
+    SeveralKeys,
 }
 
 impl PageState {
-    /// Whether nothing goes on until the agent changes its request.
+    /// Whether nothing goes on until the agent does something, if only telling the
+    /// user.
     pub fn needs_agent(self) -> bool {
-        matches!(
-            self,
-            Self::FieldsNotSet | Self::NoButton | Self::NotAccepted
-        )
+        !matches!(self, Self::Ready | Self::Elsewhere | Self::Created)
     }
 
     pub fn next_step(self) -> &'static str {
         match self {
             Self::Ready => {
-                "The form is filled in. The user checks it and creates the key. Keep waiting."
+                "The form is filled in. Tell the user to check it and to click \"Create key\" on Keyferry's panel at the top right of the page. Keyferry then creates and stores the key. Keep waiting."
             }
             Self::Elsewhere | Self::SignIn => {
-                "The page wants the user to sign in or enter a code. Tell them, and keep waiting."
+                "The page wants the user to sign in or enter a code. Tell them, and keep waiting. Keyferry goes on by itself afterwards."
+            }
+            Self::Background => {
+                "The page is in the background and does not react there. Send the same request again, unchanged: that brings it to the front. Tell the user to leave it there for a moment."
+            }
+            Self::Unanswered => {
+                "The page asks for more than `fill` answers. Look at `other_fields`, above all at those with `open`: decide what fits the task, or ask the user, and add it to `fill` with these names and options. Send the same request again, with the same name and url. If nothing needs an answer, name the button that goes on in `press` instead."
+            }
+            Self::NeedsClick => {
+                "The form is behind another button. Tell the user to click \"Create key for me\" on Keyferry's panel at the top right of the page. Keyferry then does the rest. Keep waiting."
             }
             Self::FieldsNotSet => {
-                "Some fields could not be set. Send the same request again, with the same name and url, and correct `fill` with the names and options in `page`. If a field is behind another button, name that button in `press`. The open page takes over the change. If it needs more access than the task does, ask the user."
+                "Some fields could not be set; `problem` says why. Send the same request again, with the same name and url, and correct `fill` with the names and options in `page`. Also answer `other_fields` with `open`: the page wants to know them before it goes on. If a field is behind another button, name that button in `press`. The open page takes over the change. If it needs more access than the task does, ask the user. If it fails twice and you have browser tools for the user's Chrome, fill in the form there yourself, do not press the button that creates the key, and send the same request with `prepared`: true."
             }
             Self::NoButton => {
-                "The form is filled in, but the button to go on is not clear. Send the same request again, with the same name and url, and name the button from `page` in `press`."
+                "The form is filled in, but the button to go on is not clear. Send the same request again, with the same name and url, and name the button from `page` in `press`. A button in `disabled_buttons` waits for something: look for a field that is missing."
             }
             Self::NotAccepted => {
                 "The website did not accept the form. Correct `fill` with what `page` says and send the same request again, with the same name and url."
             }
             Self::Created => {
-                "The key was requested on the page, and Keyferry waits for it to appear. Keep waiting. If it stays like this, ask the user to copy the key there and click \"Save copied key\"."
+                "The key was requested on the page, and Keyferry waits for it to appear. Keep waiting."
+            }
+            Self::KeyNotSeen => {
+                "The key was requested, but Keyferry does not see one on the page. Ask the user to look at it. If it shows the key, they copy it there: Keyferry notices that and stores it. If it shows the form again, correct `fill` and send the same request again. Never look at the page yourself, it may show the key."
+            }
+            Self::SeveralKeys => {
+                "The page shows several values, listed by their label in `values`. Send the same request again, with the same name and url, and name the label of the one you need in `take`, and others that you need too in `also`, for example {\"r2-key-id\": \"Access Key ID\"}."
             }
         }
     }
@@ -82,12 +105,34 @@ pub struct Field {
     pub options: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub required: bool,
+    /// The page wants an answer, and there is none yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Problem>,
+}
+
+/// Why a field is not set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Problem {
+    /// No field on the page has this name.
+    NotHere,
+    /// The field has other options.
+    NoSuchOption,
+    /// The website sets it back.
+    Resets,
+    /// Several fields have this name.
+    Unclear,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageReport {
     pub state: PageState,
     pub address: String,
+    /// Headline of the page, or of the window on top of it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
     /// From `fill`, with the options that the page offers for them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_set: Vec<Field>,
@@ -95,6 +140,15 @@ pub struct PageReport {
     pub other_fields: Vec<Field>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buttons: Vec<String>,
+    /// These would create the key, but do not react yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_buttons: Vec<String>,
+    /// Fields from `fill` that the user has set to something else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set_by_user: Vec<String>,
+    /// Labels of the values that may be the key, never the values.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub messages: Vec<String>,
 }
@@ -112,11 +166,16 @@ impl PageReport {
         };
         if !own {
             self.state = PageState::Elsewhere;
+            self.title.clear();
             self.not_set.clear();
             self.other_fields.clear();
             self.buttons.clear();
+            self.disabled_buttons.clear();
+            self.set_by_user.clear();
+            self.values.clear();
             self.messages.clear();
         }
+        self.title = text(&self.title, LABEL);
         for fields in [&mut self.not_set, &mut self.other_fields] {
             fields.truncate(FIELDS);
             for field in fields {
@@ -124,7 +183,14 @@ impl PageReport {
                 texts(&mut field.options, OPTIONS, LABEL);
             }
         }
-        texts(&mut self.buttons, BUTTONS, LABEL);
+        for labels in [
+            &mut self.buttons,
+            &mut self.disabled_buttons,
+            &mut self.set_by_user,
+            &mut self.values,
+        ] {
+            texts(labels, BUTTONS, LABEL);
+        }
         texts(&mut self.messages, MESSAGES, MESSAGE);
     }
 }

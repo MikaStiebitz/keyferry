@@ -2,7 +2,7 @@
 
 // The only thing Keyferry adds to a page. A closed shadow root keeps the page's
 // scripts and styles out.
-globalThis.keyferryPanel = (() => {
+globalThis.keyferryPanel ??= (() => {
   let host;
   let box;
   const element = (tag, text) => {
@@ -10,12 +10,23 @@ globalThis.keyferryPanel = (() => {
     node.textContent = text;
     return node;
   };
-  function press(label, action) {
+  function press(label, action, primary = false) {
     const button = element('button', label);
     button.type = 'button';
+    button.classList.toggle('primary', primary);
     // The page can dispatch clicks too; only real ones count.
     button.addEventListener('click', (event) => { if (event.isTrusted) action(); });
     return button;
+  }
+  function list(fields) {
+    const all = document.createElement('ul');
+    all.append(...fields.map(({ label, value, state }) => {
+      const row = document.createElement('li');
+      row.className = state;
+      row.append(element('span', { done: '✓', human: '✎' }[state] ?? '…'), element('span', state === 'human' ? `${label}: changed by you` : `${label}: ${value}`));
+      return row;
+    }));
+    return all;
   }
   function mount() {
     if (host?.isConnected) return;
@@ -42,6 +53,12 @@ globalThis.keyferryPanel = (() => {
         div { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
         div button { margin: 0; }
         code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px ui-monospace, monospace; }
+        .primary { color: #fff; background: light-dark(#1f6feb, #1f6feb); border-color: transparent; font-weight: 600; }
+        ul { margin: 10px 0 0; padding: 0; list-style: none; max-height: 132px; overflow: auto; font-size: 13px; }
+        li { display: flex; gap: 8px; align-items: baseline; padding: 2px 0; }
+        li span:first-child { flex: none; width: 1em; text-align: center; color: light-dark(#59636e, #9198a1); }
+        li.done span:first-child { color: light-dark(#1a7f37, #3fb950); }
+        li span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         button:focus-visible { outline: 2px solid light-dark(#0969da, #4493f8); outline-offset: 2px; }
       `);
       root.adoptedStyleSheets = [sheet];
@@ -75,17 +92,19 @@ globalThis.keyferryPanel = (() => {
     field.remove();
   }
   return {
-    show({ title, lines = [], keys = [], buttons = [] }) {
+    // `fields` shows how far the form is: done, open, or changed by the human.
+    show({ title, lines = [], fields = [], keys = [], buttons = [] }) {
       mount();
       box.replaceChildren(
         element('h2', title),
         ...lines.map((line) => element('p', line)),
+        ...(fields.length ? [list(fields)] : []),
         ...keys.map(([text, action]) => {
           const row = element('div', '');
           row.append(element('code', text), press('Save', action));
           return row;
         }),
-        ...buttons.map(([label, action]) => press(label, action)),
+        ...buttons.map(([label, action, primary]) => press(label, action, primary)),
       );
     },
     hide() { host?.remove(); host = undefined; },
