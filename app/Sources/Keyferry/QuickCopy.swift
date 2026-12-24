@@ -4,6 +4,7 @@ import SwiftUI
 struct QuickCopy: View {
     @Environment(VaultModel.self) private var model
     @Environment(AppLock.self) private var lock
+    @Environment(Updater.self) private var updater
     @Environment(\.openWindow) private var openWindow
     @State private var search = ""
     @FocusState private var searching: Bool
@@ -18,6 +19,7 @@ struct QuickCopy: View {
         .padding(12)
         .frame(width: 320)
         .task { await model.refresh() }
+        .task { await updater.look() }
     }
 
     private var locked: some View {

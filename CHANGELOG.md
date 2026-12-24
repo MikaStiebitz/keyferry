@@ -11,7 +11,7 @@ The app shows the lines of every newer version before you update.
 - **More ways to a key:** from the page's own copy button, also for keys that Keyferry does not know by their shape. Several values that belong together, such as a key ID and its secret. Just copying the key yourself saves it as well.
 - **No website needed:** your agent can move the keys of a `.env` file into the vault, create random secrets, and send the output of a command straight there, without reading any of it.
 - A click on “Cancel request” now asks first.
-- Updates also show up **in the menu bar and when Keyferry is locked**. Until now you only saw them in the open main window.
+- **Keyferry looks for updates by itself** as long as the app runs, also without a window, and tells you with a notification: one click updates and restarts it. New versions also show up in the menu bar and when Keyferry is locked. Until now you only saw them in the open main window.
 
 ## 0.1.11
 

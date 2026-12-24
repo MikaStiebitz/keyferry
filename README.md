@@ -91,7 +91,7 @@ You choose once, and can change it in the settings under “Browser”.
 
 **It works in all your projects.** The installation adds a short rule for your agents: use Keyferry for every key, never ask for one in the chat. For Claude Code it is the file `~/.claude/rules/keyferry.md`, for Codex a marked section in `~/.codex/AGENTS.md`. The rest of that file stays as it is, and `keyferry uninstall` takes both out again.
 
-**Updates** show up at the top right of the app and in the menu bar, with a list of what changed. One click installs the new version and restarts Keyferry. For this the app asks GitHub every few hours, which you can turn off in the settings.
+**Updates:** as long as the app runs, also just in the menu bar, it asks GitHub every few hours whether there is a new version, and tells you once with a notification. You also find it at the top right of the app and in the menu bar, with a list of what changed. One click installs it and restarts Keyferry. You can turn this off in the settings.
 
 **Or let your agent do it.** Send it this:
 

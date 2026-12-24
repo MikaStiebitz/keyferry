@@ -167,7 +167,7 @@ Setup writes a short rule that applies to all projects: `~/.claude/rules/keyferr
 
 ## Updates
 
-The app asks the GitHub API every few hours for newer releases, without any data about the user, and shows their changes. Only a click downloads anything. The app accepts the download if the checksum fits, the version is the announced one and the signature belongs to the developer who signed the running copy.
+As long as the app runs, it asks the GitHub API every few hours for newer releases, without any data about the user, and shows their changes, once per version also as a notification. The daemon itself makes no network connection. Only a click downloads anything. The app accepts the download if the checksum fits, the version is the announced one and the signature belongs to the developer who signed the running copy.
 
 ## App lock
 

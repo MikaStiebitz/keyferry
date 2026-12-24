@@ -1,6 +1,7 @@
 import CryptoKit
 import Security
 import SwiftUI
+import UserNotifications
 
 struct Release: Equatable {
     let version: String
@@ -11,7 +12,7 @@ struct Release: Equatable {
     var notes: URL { URL(string: "https://github.com/MikaStiebitz/keyferry/releases/tag/v\(version)")! }
 }
 
-/// Asks GitHub for a newer version and shows it. Nothing is loaded or installed without a click.
+/// Looks for a newer version by itself and says so. Nothing is loaded or installed without a click.
 @MainActor @Observable final class Updater {
     nonisolated static let key = "updates"
     static let shared = Updater()
@@ -19,29 +20,49 @@ struct Release: Equatable {
 
     private(set) var release: Release?
     private(set) var working = false
-    private(set) var checking = false
+    private var running: Task<Bool, Never>?
+    var checking: Bool { running != nil }
     private(set) var note: String?
+    /// When GitHub last answered.
+    private(set) var checked: Date?
     var problem: String?
+    private let notice = UpdateNotice()
 
-    /// Runs as long as the app does, also without a window.
+    private var wanted: Bool { UserDefaults.standard.object(forKey: Self.key) as? Bool ?? true }
+
+    /// Runs as long as the app does, also without a window. The clock goes on while the
+    /// Mac sleeps, so what was due in the meantime happens right after waking up.
     private init() {
+        notice.listen()
         Task {
             while true {
-                let wanted = UserDefaults.standard.object(forKey: Self.key) as? Bool ?? true
                 let reached = wanted ? await check() : true
+                if wanted, let release { await notice.show(release) }
                 try? await Task.sleep(for: reached ? .seconds(6 * 60 * 60) : .seconds(15 * 60))
             }
         }
     }
 
-    /// Returns whether GitHub answered.
+    /// Somebody opened the app, so it should know what is new.
+    func look() async {
+        if wanted, checked.map({ $0.timeIntervalSinceNow < -60 * 60 }) ?? true { await check() }
+    }
+
+    /// Returns whether GitHub answered. Who asks while it is being asked gets the same answer.
     @discardableResult func check() async -> Bool {
-        guard !checking, !working else { return true }
-        checking = true
-        defer { checking = false }
+        if let running { return await running.value }
+        guard !working else { return true }
+        let task = Task { await ask() }
+        running = task
+        defer { running = nil }
+        return await task.value
+    }
+
+    private func ask() async -> Bool {
         do {
             release = try await Self.latest()
             note = release == nil ? "Keyferry is up to date." : nil
+            checked = .now
             return true
         } catch {
             note = "GitHub cannot be reached."
@@ -157,6 +178,53 @@ struct Release: Equatable {
             SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &details) == errSecSuccess
         else { return nil }
         return (details as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String
+    }
+}
+
+/// A notification from macOS, once for each version. macOS asks for permission when
+/// the first one is due. Without it, the app and the menu bar still show the update.
+@MainActor private final class UpdateNotice: NSObject, UNUserNotificationCenterDelegate {
+    private static let shown = "updateShown"
+    private nonisolated static let install = "install"
+    /// A bare program, as in development, has no notifications.
+    private let center = Bundle.main.bundleIdentifier == nil ? nil : UNUserNotificationCenter.current()
+
+    func listen() {
+        guard let center else { return }
+        center.delegate = self
+        let button = UNNotificationAction(identifier: Self.install, title: "Update and Restart", options: .foreground)
+        center.setNotificationCategories([
+            UNNotificationCategory(identifier: Updater.key, actions: [button], intentIdentifiers: [])
+        ])
+    }
+
+    func show(_ release: Release) async {
+        // Whoever has the app in front of them sees it there.
+        guard let center, !NSApp.isActive, UserDefaults.standard.string(forKey: Self.shown) != release.version,
+            (try? await center.requestAuthorization(options: .alert)) == true
+        else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Keyferry \(release.version) is here"
+        content.body = "One click updates and restarts Keyferry. Your keys and approvals stay as they are."
+        content.categoryIdentifier = Updater.key
+        do {
+            try await center.add(UNNotificationRequest(identifier: Updater.key, content: content, trigger: nil))
+            UserDefaults.standard.set(release.version, forKey: Self.shown)
+        } catch {}
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+        withCompletionHandler done: @escaping () -> Void
+    ) {
+        let install = response.actionIdentifier == Self.install
+        done()
+        Task { @MainActor in
+            // Opening an app that runs already brings back its window.
+            _ = try? await NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: .init())
+            if Updater.shared.release == nil { await Updater.shared.check() }
+            if install { await Updater.shared.install() }
+        }
     }
 }
 

@@ -5,6 +5,7 @@ struct VaultView: View {
     @Environment(AppLock.self) private var lock
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("collapsed") private var collapsed = ""
+    @Environment(Updater.self) private var updater
     @AppStorage("opened") private var opened = ""
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var renaming: String?
@@ -36,6 +37,7 @@ struct VaultView: View {
         }
         .containerBackground(for: .window) { WindowGlass(tint: Installer.offered || lock.locked || (!asked && !lockable) || choosesBrowser ? .accentFill : model.tint) }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        .task(id: scenePhase) { if scenePhase == .active { await updater.look() } }
         .task(id: scenePhase) {
             // Agents add secrets and use them while the window is open.
             guard scenePhase == .active else { return }

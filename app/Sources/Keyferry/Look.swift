@@ -89,14 +89,15 @@ struct SettingsView: View {
 
     @ViewBuilder private var updating: some View {
         Toggle(isOn: $updates) {
-            Text("Tell me about new versions")
-            Text("Asks GitHub every few hours. Installs only when you click.")
+            Text("Look for updates automatically")
+            Text("Asks GitHub every few hours and tells you about a new version. Installs only when you click.")
         }
         LabeledContent {
             Button("Check Now") { Task { await updater.check() } }.disabled(updater.checking)
         } label: {
             Text(updater.release.map { "Keyferry \($0.version) is available. See the main window or the menu bar." }
                 ?? updater.note ?? "Version \(Installer.version(of: .main) ?? "unknown")")
+            if let checked = updater.checked { Text("Checked \(checked.relative)") }
         }
     }
 
