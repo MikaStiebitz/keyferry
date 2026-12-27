@@ -2,6 +2,10 @@
 
 The app shows the lines of every newer version before you update.
 
+## 0.2.1
+
+- **Keyferry now opens by itself when you log in** and waits in the menu bar, without a window and without asking for Touch ID. So it can tell you about new versions. You can turn this off in the settings under “Startup”.
+
 ## 0.2.0
 
 - **You can keep using Chrome while Keyferry works.** Scroll, click, change tabs, follow a link, sign in or reload: Keyferry waits while you are busy, then compares the page with what is wanted and goes on. If you change a field yourself, that stays.
