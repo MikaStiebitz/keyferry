@@ -2,11 +2,11 @@ import SwiftUI
 
 @main
 struct KeyferryApp: App {
+    @NSApplicationDelegateAdaptor(Launch.self) private var launch
     @State private var model = VaultModel()
     @State private var lock = AppLock()
     @State private var updater = Updater.shared
     @AppStorage(AppLock.key) private var lockable = false
-    @AppStorage(Look.key) private var look = Look.system
 
     var body: some Scene {
         Window("Keyferry", id: "vault") {
@@ -16,9 +16,9 @@ struct KeyferryApp: App {
                 .environment(updater)
                 .frame(minWidth: 680, minHeight: 480)
                 .tint(.accent)
-                .onAppear { look.apply() }
         }
         .defaultSize(width: 1000, height: 680)
+        .defaultLaunchBehavior(.suppressed)  // Launch decides.
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -38,8 +38,10 @@ struct KeyferryApp: App {
                     .disabled(!lockable || lock.locked)
             }
         }
-        MenuBarExtra("Keyferry", systemImage: "key.horizontal") {
+        MenuBarExtra {
             QuickCopy().environment(model).environment(lock).environment(updater).tint(.accent)
+        } label: {
+            Launch.MenuIcon()
         }
         .menuBarExtraStyle(.window)
         Settings { SettingsView().environment(model).environment(lock).environment(updater).tint(.accent) }

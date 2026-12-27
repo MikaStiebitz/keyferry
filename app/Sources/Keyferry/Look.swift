@@ -50,6 +50,7 @@ struct SettingsView: View {
             Tab("General", systemImage: "gearshape") {
                 page {
                     Section("Appearance") { appearance }
+                    Section("Startup") { LoginSetting() }
                     Section("Updates") { updating }
                 }
             }

@@ -34,7 +34,7 @@ One signed Rust program, `keyferry`:
 In addition:
 
 - a Chrome extension (Manifest V3), loaded into Keyferry's own Chrome profile, or added by the user to their own Chrome, and idle on every page unless a request is open
-- a SwiftUI app with a menu bar menu
+- a SwiftUI app with a menu bar menu, which macOS opens after the login without a window
 - a skill that tells agents when and how to use Keyferry
 
 ## Rules that always hold

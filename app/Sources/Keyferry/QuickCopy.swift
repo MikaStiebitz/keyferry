@@ -5,7 +5,6 @@ struct QuickCopy: View {
     @Environment(VaultModel.self) private var model
     @Environment(AppLock.self) private var lock
     @Environment(Updater.self) private var updater
-    @Environment(\.openWindow) private var openWindow
     @State private var search = ""
     @FocusState private var searching: Bool
 
@@ -58,10 +57,10 @@ struct QuickCopy: View {
                 .disabled(model.busy)
             }
             HStack {
-                Button("Open Vault") { show() }
+                Button("Open Vault") { Launch.show() }
                 Button("New", systemImage: "plus") {
                     model.pane = .new
-                    show()
+                    Launch.show()
                 }
                 Spacer()
                 Button("Quit", systemImage: "power") { NSApp.terminate(nil) }
@@ -82,11 +81,6 @@ struct QuickCopy: View {
     }
 
     private func copy(_ secret: Secret) { Task { await model.copy(secret) } }
-
-    private func show() {
-        openWindow(id: "vault")
-        NSApp.activate()
-    }
 }
 
 private struct QuickRow: View {
