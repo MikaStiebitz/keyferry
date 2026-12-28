@@ -166,7 +166,7 @@ struct ExtensionSteps: View {
             }
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Waiting for the extension. Until then your default browser opens.")
+                Text("Waiting for the extension. Until then Keyferry only opens the page in Chrome.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 12)

@@ -536,20 +536,10 @@ scenarios.closed = async (stack) => {
   check('closed', 'closing the window cancels the request', ended.status === 'cancelled');
 };
 
-// The Chrome that the user browses with. The test starts one of its own, in a
-// home folder of its own, and adds the extension like the user does.
-// `before` may change the extension in between.
-async function everydayChrome(stack, before) {
-  const bridge = (request) => JSON.parse(execFileSync(stack.binary, ['raw-request'], { env: stack.env, input: JSON.stringify(request) }));
-  const profile = path.join(stack.base, 'home/Library/Application Support/Google/Chrome');
-  const opener = path.join(stack.base, 'open');
-  fs.writeFileSync(opener, `#!/bin/sh\nfor page; do :; done\nport=$(/usr/bin/head -1 '${profile}/DevToolsActivePort') || exit 1\nexec /usr/bin/curl -sf -o /dev/null -X PUT "http://127.0.0.1:$port/json/new?$page"\n`, { mode: 0o700 });
-  stack.profile = profile;
-  const on = bridge({ type: 'SetBrowser', browser: 'chrome' });
-  check(stack.kind, 'waits for the extension', on.browser === 'chrome' && !on.connected && fs.existsSync(path.join(on.extension, 'manifest.json')));
-
+// The user's Chrome. Started again, it still has its extension.
+function startChrome(stack) {
   const chrome = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
-    `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--remote-debugging-pipe',
+    `--user-data-dir=${stack.profile}`, '--no-first-run', '--no-default-browser-check', '--remote-debugging-pipe',
     '--enable-unsafe-extension-debugging', ...JSON.parse(stack.env.KEYFERRY_TEST_CHROME_ARGS), 'about:blank',
   ], { env: stack.env, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   stack.children.push(chrome);
@@ -569,6 +559,27 @@ async function everydayChrome(stack, before) {
     waiting.set(id, ({ result, error }) => (error ? reject(new Error(`${method}: ${error.message}`)) : resolve(result)));
     chrome.stdio[3].write(`${JSON.stringify({ id, method, params, sessionId })}\0`);
   });
+  const pages = async () => (await call('Target.getTargets')).targetInfos.filter(({ type }) => type === 'page');
+  const quit = async () => {
+    await call('Browser.close').catch(() => {});
+    await until('Chrome ends', () => chrome.exitCode !== null || chrome.signalCode !== null);
+  };
+  return { chrome, call, pages, quit };
+}
+
+// The Chrome that the user browses with. The test starts one of its own, in a
+// home folder of its own, and adds the extension like the user does.
+// `before` may change the extension in between.
+async function everydayChrome(stack, before) {
+  const bridge = (request) => JSON.parse(execFileSync(stack.binary, ['raw-request'], { env: stack.env, input: JSON.stringify(request) }));
+  const profile = path.join(stack.base, 'home/Library/Application Support/Google/Chrome');
+  const opener = path.join(stack.base, 'open');
+  fs.writeFileSync(opener, `#!/bin/sh\nfor page; do :; done\nport=$(/usr/bin/head -1 '${profile}/DevToolsActivePort') || exit 1\nexec /usr/bin/curl -sf -o /dev/null -X PUT "http://127.0.0.1:$port/json/new?$page"\n`, { mode: 0o700 });
+  stack.profile = profile;
+  const on = bridge({ type: 'SetBrowser', browser: 'chrome' });
+  check(stack.kind, 'waits for the extension', on.browser === 'chrome' && !on.connected && fs.existsSync(path.join(on.extension, 'manifest.json')));
+
+  const { chrome, call, pages, quit } = startChrome(stack);
   // Nobody can add the extension without the developer mode, and Chrome turns the
   // extension off when it loads itself again without it.
   const { targetId: settings } = await call('Target.createTarget', { url: 'chrome://extensions' });
@@ -585,8 +596,7 @@ async function everydayChrome(stack, before) {
   await call('Extensions.loadUnpacked', { path: fs.realpathSync(on.extension) });
   await until('extension says hello', () => bridge({ type: 'Browser' }).connected);
   updated?.();
-  const pages = async () => (await call('Target.getTargets')).targetInfos.filter(({ type }) => type === 'page');
-  return { chrome, call, pages, downloads, bridge };
+  return { chrome, call, pages, quit, downloads, bridge };
 }
 
 scenarios.everyday = async (stack) => {
@@ -611,8 +621,8 @@ scenarios.everyday = async (stack) => {
   fs.writeFileSync(path.join(stack.base, 'open'), '#!/bin/sh\necho "$@" >> "$0ed"\n');
   const third = await stack.tool('request_secret', { name: 'third', url: `https://${SHOP}/keys`, project: 'Shop' });
   const opened = () => fs.readFileSync(path.join(stack.base, 'opened'), 'utf8').trim().split('\n');
-  await until('default browser', () => opened().length === 2, 20_000);
-  check(kind, 'without the extension the default browser opens', opened()[1] === `https://${SHOP}/keys` && !bridge({ type: 'Browser' }).connected);
+  await until('page without the extension', () => opened().length === 2, 20_000);
+  check(kind, 'without the extension the page opens in Chrome all the same', opened()[1] === `-b com.google.Chrome https://${SHOP}/keys` && !bridge({ type: 'Browser' }).connected);
   bridge({ type: 'CancelRequest', request_id: third.request_id });
   check(kind, 'another choice removes the permission', bridge({ type: 'SetBrowser', browser: 'default' }).browser === 'default'
     && !fs.existsSync(path.join(stack.profile, 'NativeMessagingHosts/dev.keyferry.host.json')));
@@ -689,30 +699,28 @@ scenarios.reload = async (stack) => {
   const listed = await waitFor(stack, id);
   check(kind, 'the open page can still save the key', listed.request.status === 'stored');
 };
-// Keyferry was updated while Chrome runs. The first request makes the extension load the
-// new version, which then takes the request. KEYFERRY_TEST_OLD can name the folder of a
-// real old version.
-scenarios.updated = async (stack) => {
-  const kind = 'updated';
-  let folder;
-  const { bridge, pages } = await everydayChrome(stack, (extension) => {
-    folder = extension;
-    const now = path.join(stack.base, 'extension-now');
-    fs.cpSync(extension, now, { recursive: true });
-    if (process.env.KEYFERRY_TEST_OLD) fs.cpSync(process.env.KEYFERRY_TEST_OLD, extension, { recursive: true });
-    else {
-      const change = (name, from, to) => {
-        const file = path.join(extension, name);
-        const text = fs.readFileSync(file, 'utf8');
-        if (!text.includes(from)) throw new Error(`${name} has changed`);
-        fs.writeFileSync(file, text.replace(from, to));
-      };
-      const { version } = JSON.parse(fs.readFileSync(path.join(extension, 'manifest.json'), 'utf8'));
-      change('manifest.json', `"${version}"`, '"0.1.0"');
-      change('background.js', ", version: chrome.runtime.getManifest().version }", ' }');
-    }
-    return () => { fs.cpSync(now, extension, { recursive: true }); };
-  });
+// Puts an older extension in place of this one, and returns what installs the update.
+// KEYFERRY_TEST_OLD can name the folder of a real old version.
+function older(stack, extension) {
+  const now = path.join(stack.base, 'extension-now');
+  fs.cpSync(extension, now, { recursive: true });
+  if (process.env.KEYFERRY_TEST_OLD) fs.cpSync(process.env.KEYFERRY_TEST_OLD, extension, { recursive: true });
+  else {
+    const change = (name, from, to) => {
+      const file = path.join(extension, name);
+      const text = fs.readFileSync(file, 'utf8');
+      if (!text.includes(from)) throw new Error(`${name} has changed`);
+      fs.writeFileSync(file, text.replace(from, to));
+    };
+    const { version } = JSON.parse(fs.readFileSync(path.join(extension, 'manifest.json'), 'utf8'));
+    change('manifest.json', `"${version}"`, '"0.1.0"');
+    change('background.js', ', version: VERSION }', ' }');
+    change('background.js', "if (message?.type === 'version') return { version: VERSION };", '');
+    change('background.js', 'chrome.runtime.reload();', '');
+  }
+  return () => { fs.cpSync(now, extension, { recursive: true }); };
+}
+async function takenByTheNewOne(kind, stack, bridge) {
   bridge({ type: 'SetFullAuto', on: true });
   const value = alnum(40);
   stack.state.tokens.push(value);
@@ -721,7 +729,37 @@ scenarios.updated = async (stack) => {
     name: 'edge-key', url: `https://${SHOP}/profile/api-tokens`, fill: { 'Token name': 'shop', Access: 'Read' },
   });
   check(kind, 'the new version takes the request and stores the key', await ended(stack, id, 40_000) === 'stored' && await digest(stack, 'edge-key') === sha256(value));
-  check(kind, 'created once', stack.state.forms === 1 && fs.existsSync(folder));
+  check(kind, 'created once', stack.state.forms === 1);
+}
+// Keyferry was updated while Chrome runs. The first request makes the extension load the
+// new version, which then takes the request.
+scenarios.updated = async (stack) => {
+  const kind = 'updated';
+  const { bridge, pages } = await everydayChrome(stack, (extension) => older(stack, extension));
+  await takenByTheNewOne(kind, stack, bridge);
+  await until('page closed', async () => !(await pages()).some(({ url }) => url.startsWith('https:') || url.startsWith('chrome-extension:')));
+};
+// The same, but Chrome was started again after the update. It reads the new manifest and
+// still runs the old service worker, from its own store.
+scenarios.restarted = async (stack) => {
+  const kind = 'restarted';
+  let folder;
+  let update;
+  const { bridge, quit } = await everydayChrome(stack, (extension) => {
+    folder = extension;
+    update = older(stack, extension);
+  });
+  await quit();
+  update();
+  const { call, pages } = startChrome(stack);
+  await until('Chrome is back', async () => (await pages()).length);
+  // Chrome forgets an extension that a test has added, but not its service worker.
+  await call('Extensions.loadUnpacked', { path: folder });
+  // The page of the extension is the only one.
+  const [blank] = await pages();
+  const alone = until('its page', async () => (await pages()).length > 1).then(() => call('Target.closeTarget', { targetId: blank.targetId }));
+  await takenByTheNewOne(kind, stack, bridge);
+  await alone;
   await until('page closed', async () => !(await pages()).some(({ url }) => url.startsWith('https:') || url.startsWith('chrome-extension:')));
 };
 scenarios.everydayfile = async (stack) => {

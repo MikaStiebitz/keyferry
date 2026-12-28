@@ -86,8 +86,13 @@ pub fn open_default(url: &str) -> Result<()> {
 
 /// Opens a page of the extension, which then asks for the real address. That
 /// way the extension knows which tab is meant.
-pub fn open_chrome() -> Result<()> {
-    open(&["-b", "com.google.Chrome", &page()])
+pub fn open_extension() -> Result<()> {
+    open_chrome(&page())
+}
+
+/// Opens an address in the user's Chrome, whatever their default browser is.
+pub fn open_chrome(url: &str) -> Result<()> {
+    open(&["-b", "com.google.Chrome", url])
 }
 
 impl Choice {
@@ -127,8 +132,13 @@ impl Choice {
         Ok(())
     }
 
-    /// Whether the extension in the user's Chrome has said hello.
+    /// Whether the extension in the user's Chrome has said hello, and answered since.
     pub fn connected(&self) -> bool {
+        self.manifest.is_file() && fs::read(&self.seen).is_ok_and(|seen| seen.is_empty())
+    }
+
+    /// Whether it has ever said hello, so that it is worth asking again.
+    pub fn known(&self) -> bool {
         self.manifest.is_file() && self.seen.is_file()
     }
 
@@ -137,8 +147,8 @@ impl Choice {
         let _ = fs::write(&self.seen, b"");
     }
 
-    /// It did not. Until it says hello again, the default browser stands in.
+    /// It did not. The next request asks it again.
     pub fn lost(&self) {
-        let _ = fs::remove_file(&self.seen);
+        let _ = fs::write(&self.seen, b"lost");
     }
 }

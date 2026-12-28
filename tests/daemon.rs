@@ -861,6 +861,48 @@ fn pasted(home: &Path) -> String {
 }
 
 #[test]
+fn whoever_chose_chrome_gets_no_other_browser() {
+    let fixture = Fixture::start("allow");
+    let home = fixture.path();
+    let opened = || -> Vec<String> {
+        let text = fs::read_to_string(home.join("opened")).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    };
+    let plain = "-b com.google.Chrome https://www.example.com/tokens";
+    fixture.request(json!({"type": "SetBrowser", "browser": "chrome"}));
+    let request = json!({"type": "RequestSecret", "name": "shop", "url": "https://www.example.com/tokens", "fill": {"Token name": "shop"}});
+
+    // The extension was never added.
+    let open = fixture.request(request.clone());
+    assert_eq!(opened(), [plain]);
+    assert_eq!(open["enter_by_hand"], json!({"Token name": "shop"}));
+    assert!(open["next_step"].as_str().unwrap().contains("extension"));
+    let shown = fixture.request(json!({"type": "OpenRequest"}));
+    assert_eq!(shown["request"]["in_chrome"], true);
+    fixture.request(json!({"type": "CancelRequest", "request_id": open["request_id"]}));
+
+    // It said hello once and does not answer now. The waiting agent hears about it.
+    fs::write(home.join("everyday-chrome"), "").unwrap();
+    for _ in 0..2 {
+        let before = opened().len();
+        let open = fixture.request(request.clone());
+        assert!(open["enter_by_hand"].is_null());
+        assert!(opened()[before].ends_with("/open.html"));
+        let started = Instant::now();
+        let news = fixture.request(
+            json!({"type": "WaitRequest", "request_id": open["request_id"], "timeout_secs": 30}),
+        );
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert_eq!(news["enter_by_hand"], json!({"Token name": "shop"}));
+        assert_eq!(opened()[before + 1..], [plain]);
+        let browser = fixture.request(json!({"type": "Browser"}));
+        assert_eq!(browser["connected"], false);
+        // The next request asks the extension again.
+        fixture.request(json!({"type": "CancelRequest", "request_id": open["request_id"]}));
+    }
+}
+
+#[test]
 fn a_key_copied_in_any_browser_is_offered_and_stored() {
     let fixture = Fixture::start("allow");
     let home = fixture.path();

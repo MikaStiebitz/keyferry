@@ -71,6 +71,7 @@ const FULL_AUTO: &str = "The page is open in Chrome. The user has turned on full
 const CHECK_IT: &str = "The page is open in Chrome, and Keyferry fills in the form. Tell the user to check it and to click \"Create key\" on Keyferry's panel at the top right of the page: Keyferry then creates the key and stores it. Then call list_secrets with wait_for_request. The reply comes early if something is missing, and says in `next_step` and `page` what to correct. If the user cannot find the page, send the same request again: that opens it again.";
 const PREPARED: &str = "Keyferry has taken over the tab in the user's Chrome that shows your form. Tell the user to check it and to click \"Create key\" on Keyferry's panel at the top right of the page: Keyferry then creates the key and stores it. Do not press the button yourself, and do not look at the page any more, it will show the key. Call list_secrets with wait_for_request now.";
 const PREPARED_AUTO: &str = "Keyferry has taken over the tab in the user's Chrome that shows your form. It creates the key and stores it by itself. Do not press the button yourself, and do not look at the page any more, it will show the key. Call list_secrets with wait_for_request now.";
+const NO_EXTENSION: &str = "The page is open in the user's Chrome, but Keyferry's extension there does not answer, so nobody fills in the form. Tell the user that, which values to enter (enter_by_hand), which button creates the key, and to copy the new key there. Keyferry notices that and asks whether to save it. The extension can be checked in the Keyferry app under Settings, Browser. Never ask for the key in the chat. Then call list_secrets with wait_for_request. If the user cannot find the page, send the same request again: that opens it again.";
 const PREPARED_BY_HAND: &str = "Keyferry cannot see the page, because its extension is not in this browser. Tell the user to press the button that creates the key in the tab you prepared, and to copy the new key there: Keyferry notices that and asks whether to save it. Do not press the button yourself, and do not look at the page any more, it will show the key. Then call list_secrets with wait_for_request.";
 const KEPT: &str =
     "The output went into the vault and is not shown. Use the secrets with run_with_secrets.";
@@ -103,6 +104,8 @@ struct OpenRequest {
     page: Option<PageReport>,
     /// The agent knows about `page`.
     told: bool,
+    /// The extension did not take it, so the user has to do it by hand.
+    alone: bool,
     /// Names of what is in the vault already, if the request asks for several values.
     stored: Vec<String>,
 }
@@ -250,7 +253,7 @@ enum Place {
     Chrome(Tab),
     /// Any browser. Nothing in there talks to Keyferry, so the user copies the
     /// key and is asked whether to save it.
-    DefaultBrowser(Watch),
+    ByHand(Watch),
 }
 
 /// What a page or a file gave for a request.
@@ -286,12 +289,12 @@ struct Tab {
 }
 
 impl CaptureState {
-    fn pending(&self, auto: bool) -> Result<Vec<u8>> {
+    fn pending(&self, auto: bool, chosen: Browser) -> Result<Vec<u8>> {
         let open = self
             .open
             .as_ref()
             .ok_or_else(|| anyhow!("Could not open the browser"))?;
-        let by_hand = matches!(self.place, Place::DefaultBrowser(_));
+        let by_hand = matches!(self.place, Place::ByHand(_));
         Ok(protocol::encode_response(&Response::Pending {
             request_id: &open.id,
             status: CaptureStatus::Pending,
@@ -299,6 +302,7 @@ impl CaptureState {
             enter_by_hand: open.wanted.fields().filter(|_| by_hand),
             next_step: match (&open.wanted, by_hand) {
                 (wanted, true) if wanted.prepared() => PREPARED_BY_HAND,
+                (_, true) if chosen == Browser::Chrome => NO_EXTENSION,
                 (_, true) => BY_HAND,
                 (wanted, false) if wanted.prepared() && auto => PREPARED_AUTO,
                 (wanted, false) if wanted.prepared() => PREPARED,
@@ -477,7 +481,7 @@ impl Daemon {
                 watching = self.watch_clipboard(&mut capture);
                 if capture.unclaimed() {
                     let daemon = Arc::clone(self);
-                    let _ = thread::Builder::new().spawn(move || daemon.use_default_browser());
+                    let _ = thread::Builder::new().spawn(move || daemon.without_extension());
                 }
             }
             if let Ok(mut clipboard) = self.clipboard.try_lock() {
@@ -514,13 +518,19 @@ impl Daemon {
         Ok(())
     }
 
-    fn use_default_browser(&self) {
+    fn without_extension(&self) {
         let mut state = self.capture.lock().unwrap();
         if !state.unclaimed() {
             return;
         }
         self.browser.lost();
         self.show_again(&mut state);
+        if let Some(open) = &mut state.open {
+            open.told = false;
+            open.alone = true;
+        }
+        // The agent still believes that Keyferry fills in the form.
+        self.changed.notify_all();
     }
 
     /// The request that has waited longest gets its turn.
@@ -574,8 +584,10 @@ impl Daemon {
         }
         // Two Chromes at once, and macOS may ask the wrong one.
         state.chrome.close();
-        if (wanted == Browser::Chrome || prepared) && self.browser.connected() {
-            match browser::open_chrome() {
+        // Nobody took the page of the extension: do not try the same again.
+        let asked = state.unclaimed();
+        if (wanted == Browser::Chrome || prepared) && self.browser.known() && !asked {
+            match browser::open_extension() {
                 Ok(()) => {
                     let before = match &state.place {
                         Place::Chrome(tab) => tab.chrome.or(tab.before),
@@ -593,9 +605,14 @@ impl Daemon {
         }
         let change = clipboard::change();
         if !prepared {
-            browser::open_default(url.as_str())?;
+            // Whoever chose Chrome is signed in there, and expects no other browser.
+            if wanted == Browser::Chrome {
+                browser::open_chrome(url.as_str())?;
+            } else {
+                browser::open_default(url.as_str())?;
+            }
         }
-        state.place = Place::DefaultBrowser(Watch {
+        state.place = Place::ByHand(Watch {
             change,
             asking: false,
         });
@@ -605,7 +622,7 @@ impl Daemon {
     /// Looks at what the user copies while a request is open in a browser that
     /// Keyferry has no part in. Says whether there is anything to look out for.
     fn watch_clipboard(self: &Arc<Self>, state: &mut CaptureState) -> bool {
-        let (Some(open), Place::DefaultBrowser(watch)) = (&state.open, &mut state.place) else {
+        let (Some(open), Place::ByHand(watch)) = (&state.open, &mut state.place) else {
             return false;
         };
         let change = clipboard::change();
@@ -648,7 +665,7 @@ impl Daemon {
             if state.open.as_ref().is_none_or(|open| open.id != id) {
                 return;
             }
-            if let Place::DefaultBrowser(watch) = &mut state.place {
+            if let Place::ByHand(watch) = &mut state.place {
                 watch.asking = false;
             }
             if !save {
@@ -688,14 +705,16 @@ impl Daemon {
     fn describe_request(&self) -> Result<Vec<u8>> {
         let mut state = self.capture.lock().unwrap();
         self.refresh(&mut state)?;
-        let in_default_browser = matches!(state.place, Place::DefaultBrowser(_));
+        let by_hand = matches!(state.place, Place::ByHand(_));
+        let in_chrome = by_hand && self.browser.get() == Browser::Chrome;
         Ok(protocol::encode_response(&Response::OpenRequest {
             request: state.open.as_ref().map(|open| RequestInfo {
                 request_id: &open.id,
                 name: open.wanted.name(),
                 url: open.url.as_str(),
-                enter_by_hand: open.wanted.fields().filter(|_| in_default_browser),
-                in_default_browser,
+                enter_by_hand: open.wanted.fields().filter(|_| by_hand),
+                in_default_browser: by_hand,
+                in_chrome,
                 expires_at: open.expires_at,
             }),
         }))
@@ -803,7 +822,7 @@ impl Daemon {
         );
         // The same request once more: the agent corrects it, or the page was
         // closed or never seen.
-        let by_extension = !matches!(state.place, Place::DefaultBrowser(_));
+        let by_extension = !matches!(state.place, Place::ByHand(_));
         if let Some(open) = state
             .open
             .as_mut()
@@ -830,7 +849,7 @@ impl Daemon {
             if prepared || !(corrected && alive) {
                 self.show_again(&mut state);
             }
-            return state.pending(self.full_auto());
+            return state.pending(self.full_auto(), self.browser.get());
         }
         if let Some(queued) = state
             .waiting
@@ -855,6 +874,7 @@ impl Daemon {
             seen: None,
             page: None,
             told: false,
+            alone: false,
             stored: Vec::new(),
         };
         request.renew(REQUEST_LIFETIME);
@@ -874,7 +894,7 @@ impl Daemon {
         }
         state.close_at = None;
         state.open = Some(request);
-        state.pending(self.full_auto())
+        state.pending(self.full_auto(), self.browser.get())
     }
 
     fn wait_request(&self, id: &str, timeout: u64) -> Result<Vec<u8>> {
@@ -895,6 +915,12 @@ impl Daemon {
                 .ok_or_else(|| anyhow!("This request is no longer open, for example because Keyferry was updated. Send the request again"))?;
             request.renew(PATIENCE);
             let remaining = deadline.saturating_duration_since(Instant::now());
+            // Keyferry fills in nothing any more, which the agent has not heard yet.
+            let alone = request.alone && matches!(state_now.place, Place::ByHand(_));
+            if alone && (!request.told || remaining.is_zero()) {
+                request.told = true;
+                return state.pending(self.full_auto(), self.browser.get());
+            }
             let news = !request.told
                 && request
                     .page
@@ -940,7 +966,7 @@ impl Daemon {
         let chrome = match &state.place {
             Place::OwnChrome => state.chrome.live_pid()?,
             Place::Chrome(tab) => tab.chrome.or(tab.before),
-            Place::DefaultBrowser(_) => None,
+            Place::ByHand(_) => None,
         };
         let had_it = state.open.is_none() && state.last == parent;
         ensure!(
@@ -972,6 +998,12 @@ impl Daemon {
         if everyday {
             self.everyday_peer(stream, pid)?;
             self.browser.found();
+            // It is there, but may first have to load its new version.
+            if let Place::Chrome(tab) = &mut state.place
+                && tab.chrome.is_none()
+            {
+                tab.opened = Instant::now();
+            }
         }
         Ok(protocol::encode_response(&Response::Hello {
             everyday,

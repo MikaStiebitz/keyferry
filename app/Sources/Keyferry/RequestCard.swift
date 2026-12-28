@@ -8,6 +8,8 @@ struct OpenRequest: Decodable, Equatable {
     /// Label and value of the fields that nobody fills in for the user.
     let enterByHand: [String: String]?
     let inDefaultBrowser: Bool
+    /// The same, but in Chrome, because the user has chosen it.
+    let inChrome: Bool
 }
 
 /// Shows the open request with everything the user needs to finish it.
@@ -48,7 +50,7 @@ struct RequestCard: View {
             }
             Flow(spacing: 8) {
                 if request.inDefaultBrowser {
-                    Button("Open Page") { NSWorkspace.shared.open(request.url) }
+                    Button("Open Page", action: openPage)
                 }
                 if !compact { Button("Choose Key File …", action: chooseFile) }
                 Button("Cancel Request") { Task { await model.cancel(request) } }
@@ -61,6 +63,13 @@ struct RequestCard: View {
     }
 
     private var host: String { request.url.host() ?? "the website" }
+
+    private func openPage() {
+        guard request.inChrome else { return _ = NSWorkspace.shared.open(request.url) }
+        NSWorkspace.shared.open(
+            [request.url], withApplicationAt: Installer.chromeURL,
+            configuration: NSWorkspace.OpenConfiguration())
+    }
 
     /// Marked, so that Keyferry does not take it for the new key.
     private func copy(_ value: String, _ label: String) {

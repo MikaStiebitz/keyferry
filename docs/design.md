@@ -120,7 +120,7 @@ What is weaker than in the other two: the form is not filled in, and clipboard m
 - **The page is in the background and gets no further:** Chrome slows such pages down, so after a while its tab is brought to the front.
 - **The page is gone:** the same request again (same name) brings it to the front, or opens it again, and keeps its ID. If the agent only corrects the request, the open page takes over the change, without a second tab. The agent is told so in `next_step` and with every `pending`.
 - **Several agents at once:** up to eight more requests wait in line. The next one opens when the open one ends.
-- **The extension does not answer** within 25 seconds: the default browser opens, until the extension says hello again. The same happens if Keyferry's own Chrome cannot be started twice in a row.
+- **The extension does not answer** within 25 seconds: the page opens in the same Chrome without it, the waiting agent is told, and the user copies the key. The next request asks the extension again. If Keyferry's own Chrome cannot be started twice in a row, the default browser opens.
 - **The Touch ID window loses the focus** to another app: macOS then leaves it on screen, but no longer reads the sensor. Keyferry opens it again, up to three times, and not while the user types or clicks. This never counts as an answer.
 - **Chrome loads the extension again** while a page is open: the extension connects the open tabs of the request again.
 - **Keyferry is being updated** while a page saves a key: the extension and its helper try again for a while.
@@ -137,8 +137,8 @@ Chrome does not allow remote control of the profile that people browse with, and
 3. The service worker answers only this tab, tabs opened from there, and a tab that the agent has prepared. Every other page hears that no request is open, without the daemon being asked.
 4. Closing the last of these tabs, or quitting Chrome, cancels the request. After storing, only these tabs are closed.
 5. Downloads land in the user's Downloads folder. The extension passes on only the path of a finished download that came from one of the request's pages. The native host takes it if it is a key and at most two minutes old, and then deletes it.
-6. The extension runs from the folder that Keyferry installs. After an update, the extension loads itself again, once per version and never during a request. Until then an older extension must still work with a newer daemon. An exception are those before 0.2.0, which do not say their version: they hear that nothing waits, load themselves again, and the new one opens the waiting request.
-7. If nobody claims the request within 25 seconds, the default browser opens, and stays in use until the extension says hello again: when Chrome starts, or with “Check Again” in the settings.
+6. The extension runs from the folder that Keyferry installs. After an update, the extension loads itself again. Chrome alone does not see to that: started again, it reads the new manifest, but goes on running the old service worker from its own store. So `background.js` carries its version itself (`VERSION`), and `open.html`, which always comes from the folder, compares it with the manifest there. If they differ, it loads the extension again, at most every two minutes, and the new version goes on in a tab that was opened for this.
+7. If nobody claims the request within 25 seconds, its address opens in this Chrome as in any other browser. Another browser never opens: the user chose this one and is signed in there.
 
 What is weaker than in Keyferry's own Chrome: other extensions, and AI agents that control this browser, can read a page that shows a new key.
 

@@ -1,6 +1,9 @@
 'use strict';
 
 const HOST = 'dev.keyferry.host';
+// Of this very code. Started again after an update, Chrome reads the new manifest and may
+// still run an old copy of this file, so the manifest does not tell.
+const VERSION = '0.2.2';
 const UNAVAILABLE = { ok: false, message: 'Keyferry does not answer. Open the Keyferry app, then try again.' };
 const ENDED = { ok: false, message: 'This request has ended. Ask your AI to request the key again, or add it in the Keyferry app (⌘N).' };
 const REFUSED = { ok: false, message: 'Invalid message.' };
@@ -94,6 +97,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 async function answer(message, sender) {
   if (sender.id === chrome.runtime.id && sender.url === OPEN_PAGE) {
+    if (message?.type === 'version') return { version: VERSION };
     return message?.type === 'claim' && sender.tab ? claim(sender.tab.id) : REFUSED;
   }
   const origin = trustedOrigin(sender);
@@ -267,7 +271,7 @@ async function isEveryday() {
 }
 
 async function hello() {
-  const reply = await native({ type: 'hello', version: chrome.runtime.getManifest().version });
+  const reply = await native({ type: 'hello', version: VERSION });
   if (reply.ok) await chrome.storage.local.set({ everyday: reply.everyday });
   return reply;
 }
@@ -275,6 +279,12 @@ async function hello() {
 // Tells Keyferry that this Chrome can take requests, and takes the one that waits, for
 // example because this extension was just updated. Usually Keyferry opens the page.
 async function begin() {
+  const { refreshed } = await chrome.storage.local.get('refreshed');
+  if (refreshed?.spare) {
+    const { spare, ...rest } = refreshed;
+    await chrome.storage.local.set({ refreshed: rest });
+    if (await chrome.tabs.update(spare, { url: OPEN_PAGE }).catch(() => null)) return;
+  }
   if (!(await hello()).waiting) return;
   await new Promise((resolve) => setTimeout(resolve, 2500));
   const open = await chrome.runtime.getContexts({ contextTypes: ['TAB'], documentUrls: [OPEN_PAGE] });
@@ -284,7 +294,7 @@ async function begin() {
 // After an update of Keyferry, Chrome keeps running the old extension until it is
 // loaded again. Tried once per version, and never while a request is open.
 async function renew(version) {
-  if (!version || version === chrome.runtime.getManifest().version || (await openRequest())) return;
+  if (!version || version === VERSION || (await openRequest())) return;
   const { renewed } = await chrome.storage.local.get('renewed');
   if (renewed === version) return;
   await chrome.storage.local.set({ renewed: version });

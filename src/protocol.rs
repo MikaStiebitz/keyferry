@@ -251,7 +251,10 @@ pub struct RequestInfo<'a> {
     pub url: &'a str,
     /// Set if nobody fills in the form for the user.
     pub enter_by_hand: Option<&'a BTreeMap<String, String>>,
+    /// The user copies the key, usually in their default browser.
     pub in_default_browser: bool,
+    /// The same, but in Chrome, because the user has chosen it.
+    pub in_chrome: bool,
     #[serde(with = "time::serde::rfc3339")]
     pub expires_at: OffsetDateTime,
 }
