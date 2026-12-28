@@ -2,6 +2,11 @@
 
 The app shows the lines of every newer version before you update.
 
+## 0.2.2
+
+- **Requests no longer open in another browser** when you have chosen Chrome. After an update, Chrome could go on running an old part of the extension, which did not take requests any more, and Keyferry then switched to your default browser. The extension now notices this and renews itself with the next request.
+- If the extension does not answer at all, the page opens in Chrome anyway, and your agent tells you what to enter. “Open Page” in the app uses Chrome then, too.
+
 ## 0.2.1
 
 - **Keyferry now opens by itself when you log in** and waits in the menu bar, without a window and without asking for Touch ID. So it can tell you about new versions. You can turn this off in the settings under “Startup”.
