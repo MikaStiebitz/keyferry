@@ -2,6 +2,11 @@
 
 The app shows the lines of every newer version before you update.
 
+## 0.3.0
+
+- **Keys into `.env` files.** Ask your agent to put keys into `.env.local` or `.dev.vars`. Keyferry writes the file itself, so the agent never gets a value. You confirm with Touch ID, the file must be ignored by git, and Claude Code is told not to open it. The file holds plain text afterwards, so starting a program through Keyferry is still the safer way.
+- **Shared keys.** The group “Shared” is for keys that every project may use. It stands at the top of the app.
+
 ## 0.2.3
 
 - **A new approval window.** Instead of a warning full of text, you now see at a glance which keys a command gets, from which environment, and the command itself. Touch ID works right in that window.

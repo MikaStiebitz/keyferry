@@ -33,6 +33,7 @@ const RELAYED: &[&str] = &[
     "Run",
     "RunAndStore",
     "Add",
+    "WriteEnv",
 ];
 
 /// The program file this process was started from.

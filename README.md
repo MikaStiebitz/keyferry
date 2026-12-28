@@ -176,6 +176,23 @@ When a project has several keys from one provider, they sit under one entry that
 
 Your agent sees both. For the shop it takes the shop's Stripe key, and it takes the production key only when you name it. The approval window also says which environment a command uses.
 
+### Keys for every project
+
+Some keys are not tied to one project, such as the one for your AI provider. Put them into **Shared** (in the app under “Add to Project”, or with `keyferry add NAME --project Shared`). They stand at the top of the sidebar, and your agents may use them everywhere. They still ask you before a command gets one.
+
+### Into a `.env` file
+
+Many programs read their keys from a file. Just ask:
+
+> Put the Stripe test key and the OpenAI key into `.env.local`.
+
+Your agent names the variables and the secrets, Keyferry writes the file. The agent never gets the values: not when writing, not in the reply.
+
+- You confirm with Touch ID, every time. The window shows the file and each key.
+- Only `.env` files and `.dev.vars` are written, only if git ignores them, and only you can read them afterwards (mode 600).
+- Other lines of the file stay.
+- **The file holds plain text.** Keyferry adds a rule to the settings of Claude Code so that its tools do not open it. That is not a wall: a script your agent writes, or any other program on your Mac, can still read the file. Where it matters, let the agent start your program with `run_with_secrets` instead, which writes nothing to disk.
+
 ### Appearance and app lock
 
 Press <kbd>⌘</kbd><kbd>,</kbd> to choose light or dark and to set the color and translucency of the glass. The app lock is there too, if you said no to it at the first start: the vault then opens only with Touch ID or your Mac password, and closes by itself after a few minutes.
@@ -197,7 +214,7 @@ Secrets come from Keyferry (skill `keyferry`, project “Shop”). No keys in th
 
 ## Security
 
-Keyferry stores nothing in plain text on disk. Only a key file that you download lies there for a moment, until it is in the vault.
+Keyferry stores nothing in plain text on disk. There are two exceptions: a key file that you download lies there for a moment, until it is in the vault, and a `.env` file that you ask it to write holds its values in plain text.
 
 | What | How it is stored |
 |---|---|
@@ -205,7 +222,7 @@ Keyferry stores nothing in plain text on disk. Only a key file that you download
 | Log of the runs | Every line encrypted on its own, values are never in it |
 | The key to all of this | In the macOS keychain, released only to Keyferry |
 
-Copying, replacing and removing need Touch ID every time. There is no function that shows a value or returns it to a program, not even for the app.
+Copying, replacing, removing and writing to a `.env` file need Touch ID every time. There is no function that shows a value or returns it to a program, not even for the app.
 
 | Keyferry protects against | It does not protect against |
 |---|---|
@@ -213,6 +230,7 @@ Copying, replacing and removing need Touch ID every time. There is no function t
 | Keys in the output of commands, also as Base64, hex or URL-encoded | Values that a command encrypts, splits or writes to a file |
 | Other programs talking to the service: only those with the same signature may | Malware running under your user account |
 | | Scripts that change after you approve them. Only the program that is started is checked. |
+| | Programs that read a `.env` file you had Keyferry write, your agent's scripts included |
 | | Copied values while they are on the clipboard (at most 30 seconds) |
 
 **Read the command in the approval window.** That is where you decide. All rules and known limits are in [docs/design.md](docs/design.md).

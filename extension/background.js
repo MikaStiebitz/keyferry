@@ -3,7 +3,7 @@
 const HOST = 'dev.keyferry.host';
 // Of this very code. Started again after an update, Chrome reads the new manifest and may
 // still run an old copy of this file, so the manifest does not tell.
-const VERSION = '0.2.3';
+const VERSION = '0.3.0';
 const UNAVAILABLE = { ok: false, message: 'Keyferry does not answer. Open the Keyferry app, then try again.' };
 const ENDED = { ok: false, message: 'This request has ended. Ask your AI to request the key again, or add it in the Keyferry app (⌘N).' };
 const REFUSED = { ok: false, message: 'Invalid message.' };

@@ -470,6 +470,58 @@ pub fn setup(arguments: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// Whether Claude Code was set up with Keyferry, so it can be told what not to open.
+pub fn claude_reads(paths: &Paths) -> bool {
+    Home::new(paths).is_ok_and(|home| home.claude_rule.is_file())
+}
+
+/// Adds a rule to the settings of Claude Code that keeps its tools out of this file.
+/// It stays when Keyferry is removed: the file still holds its values.
+pub fn forbid_reading(paths: &Paths, file: &Path) -> Result<()> {
+    let settings = Home::new(paths)?
+        .claude_rule
+        .ancestors()
+        .nth(2)
+        .ok_or_else(|| anyhow!("No settings folder"))?
+        .join("settings.json");
+    // Many people link this file to a folder of their own.
+    let settings = settings.canonicalize().unwrap_or(settings);
+    let (text, mode) = match fs::read_to_string(&settings) {
+        Ok(text) => (text, fs::metadata(&settings)?.permissions().mode() & 0o777),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => ("{}".into(), 0o644),
+        Err(error) => return Err(error.into()),
+    };
+    let mut all: serde_json::Value = serde_json::from_str(&text)?;
+    let deny = all
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("Invalid settings"))?
+        .entry("permissions")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("Invalid settings"))?
+        .entry("deny")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or_else(|| anyhow!("Invalid settings"))?;
+    let rule = json!(read_rule(file));
+    if !deny.contains(&rule) {
+        deny.push(rule);
+        let mut text = serde_json::to_vec_pretty(&all)?;
+        text.push(b'\n');
+        write(&settings, &text, mode)?;
+    }
+    Ok(())
+}
+
+/// Two slashes mean the root of the disk. The characters of patterns become `?`,
+/// which stands for any one character.
+fn read_rule(file: &Path) -> String {
+    let path = file
+        .to_string_lossy()
+        .replace(['*', '?', '[', ']', '\\'], "?");
+    format!("Read(/{path})")
+}
+
 const SECTION: [&str; 2] = ["<!-- keyferry:start -->", "<!-- keyferry:end -->"];
 
 /// Replaces our own section of a file that belongs to the user, or takes it out.

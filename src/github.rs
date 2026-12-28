@@ -95,10 +95,18 @@ pub fn valid_note(text: &str) -> bool {
 }
 
 /// Names of projects follow the user's spelling. Blank means none.
+/// Keys in this group belong to no project in particular and serve all of them.
+pub const SHARED_PROJECT: &str = "Shared";
+
 pub fn clean_project(project: Option<String>) -> Result<Option<String>> {
     let project = project
         .map(|text| text.trim().to_owned())
-        .filter(|text| !text.is_empty());
+        .filter(|text| !text.is_empty())
+        // One spelling, so that the keys for every project stay together.
+        .map(|text| match text.eq_ignore_ascii_case(SHARED_PROJECT) {
+            true => SHARED_PROJECT.to_owned(),
+            false => text,
+        });
     ensure!(
         project
             .as_ref()

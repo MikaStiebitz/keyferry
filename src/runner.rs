@@ -316,7 +316,7 @@ impl Prepared {
     }
 }
 
-fn allowed_env(name: &str) -> bool {
+pub fn allowed_env(name: &str) -> bool {
     ENV_NAME.is_match(name)
         && !matches!(
             name,

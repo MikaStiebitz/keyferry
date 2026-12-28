@@ -493,6 +493,33 @@ pub fn preview(kind: &str) -> ! {
                 "Save",
                 "Not This",
             ),
+            "many" => {
+                let mut question = Question::new("Write these 20 keys into .env?", "Keyferry writes the file itself. Your agent only learns the names.", "test");
+                question.content.items = (1..=20)
+                    .map(|at| item(&format!("shop-service-key-{at}"), &format!("As SERVICE_API_KEY_{at}"), (at % 4 == 0).then(|| ("Production".into(), true))))
+                    .collect();
+                question.content.note = "In the file the values are plain text. Claude Code is told not to open it, other programs on this Mac still can.".into();
+                question.content.place = vec![];
+                local.approve(&question) == ApprovalResult::Granted
+            }
+            "env" => {
+                let question = Question {
+                    reason: "test".into(),
+                    short: "write 2 secrets into a .env file".into(),
+                    content: Content {
+                        title: "Write these 2 keys into .env.local?".into(),
+                        text: "Keyferry writes the file itself. Your agent only learns the names.".into(),
+                        items: vec![
+                            item("shop-stripe-test", "As STRIPE_SECRET_KEY", Some(("Test".into(), false))),
+                            item("openai", "As OPENAI_API_KEY", None),
+                        ],
+                        place: vec!["File: /Users/you/Code/shop/.env.local".into()],
+                        note: "In the file the values are plain text. Claude Code is told not to open it, other programs on this Mac still can.".into(),
+                        ..Content::default()
+                    },
+                };
+                local.approve(&question) == ApprovalResult::Granted
+            }
             "copy" => {
                 let question = Question::new("Copy this key?", "Keyferry empties the clipboard after 30 seconds.", "copy the secret shop-key to the clipboard")
                     .about(item("shop-key", "", Some(("Production".into(), true))));

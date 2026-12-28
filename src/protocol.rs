@@ -145,6 +145,12 @@ pub enum Request {
         run: RunRequest,
     },
     /// A kind of its own: an older daemon must refuse it, not return the output.
+    /// Puts secrets into a `.env` file. The values go to the file, not to the caller.
+    WriteEnv {
+        path: String,
+        /// Variable mapped to the name of a secret.
+        env: BTreeMap<String, String>,
+    },
     RunAndStore {
         #[serde(flatten)]
         run: RunRequest,
@@ -302,6 +308,15 @@ pub enum Response<'a> {
     },
     Copied {
         clears_in_secs: u64,
+    },
+    Written {
+        file: &'a str,
+        /// Variable mapped to the name of the secret.
+        written: &'a BTreeMap<String, String>,
+        /// Variables that had another line before.
+        replaced: Vec<&'a str>,
+        claude_code_blocked: bool,
+        next_step: &'static str,
     },
     History {
         history: Vec<Value>,

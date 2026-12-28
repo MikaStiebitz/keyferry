@@ -6,7 +6,7 @@ An AI can request keys from GitHub and any other website, store them under a nam
 
 **What it protects against:** accidental leaks. The AI may propose any command that uses a secret, and the human approves every new command with Touch ID. An approved malicious command can send the value anywhere. This design does not protect against that.
 
-**Not included:** rotation, team features, `.env` export.
+**Not included:** rotation, team features.
 
 ## Approaches
 
@@ -14,7 +14,7 @@ An AI can request keys from GitHub and any other website, store them under a nam
 |---|---|
 | Any command, with approval (chosen) | Works with every CLI right away. Does not protect against an approved malicious command. |
 | Fixed targets only, such as `api.github.com` | Holds even against a manipulated AI, but needs separate work for each service. |
-| Writing to a `.env` file | Rejected: the AI can read the file. |
+| Writing to a `.env` file | Offered for programs that read only from a file, not as the normal way: see “Into a `.env` file”. |
 | The AI drives the page itself | Rejected: it would see the key. It names the page and the form fields, the extension fills them in, and the human clicks (unless they turned on full auto). |
 
 Instead of four separate programs there is one signed program with several modes. That keeps checking the peer simple.
@@ -39,7 +39,7 @@ In addition:
 
 ## Rules that always hold
 
-1. **No message type of the daemon ever returns a secret value**, to anyone, including the app. Values only flow in (extension, app, `keyferry add`), into the environment of an approved child process and, after Touch ID, to the clipboard.
+1. **No message type of the daemon ever returns a secret value**, to anyone, including the app. Values only flow in (extension, app, `keyferry add`), into the environment of an approved child process and, after Touch ID, to the clipboard or into a `.env` file.
 2. The daemon only talks to processes that carry its own code signature (the audit token of the socket is checked against its own designated requirement).
 3. From a browser extension, a token is only accepted if the parent process of the native host is exactly the Chrome that has the request, and a request is open. That is the Chrome that the daemon started or, if the user turned it on, the genuine Google Chrome (checked by its signature) that took the request.
 4. Error messages, logs and `Debug` output never contain values.
@@ -57,6 +57,18 @@ Four tools take a value from where it already is. All of them return names only.
 - **`store_output`** of `run_with_secrets` puts the standard output of a command into the vault instead of returning it. The names are checked before the command starts. If the value is not where the agent said, all of the output is stored under the first name, because many services show a key only once, and the agent gets the names of the fields. If the command fails, nothing is stored and the output is not shown. The Touch ID prompt says that the output is stored, and the approval counts only for that.
 
 An agent could read the same file or run the same command itself. These tools do not stop it. They give it a way that keeps the value out of the transcript.
+
+## Into a `.env` file
+
+`write_env_file` takes the absolute path of a file and variables with the names of secrets. The daemon writes the file, so the agent's processes never get a value.
+
+- Only `.env`, `.env.*`, `*.env` and `.dev.vars` are written, never an example or template file, never a link or a file of another user. So this tool cannot overwrite anything else.
+- Touch ID every time. The window names the file and every secret with its environment.
+- Lines of other variables stay. The new file replaces the old one in one step, mode 0600. Values stand in quotes that the usual readers take literally, and the daemon reads the result back before it writes it.
+- The MCP server refuses a file that git tracks or does not ignore. This guards against mistakes, not against an agent that wants to get around it.
+- **The limit:** the file is plain text, and whoever may read the user's files can read it. If Claude Code is set up with Keyferry, the daemon adds `Read(//path)` to the deny rules in its settings. That stops its file tools and the shell commands it recognizes, not a script or another program. Codex has only the rule in words. The rule stays after uninstalling, because the file still holds its values.
+
+A program that gets its secrets through `run_with_secrets` needs no such file, and that stays the better way.
 
 ## Requesting a token
 
@@ -169,7 +181,7 @@ The daemon draws the approval window itself, with AppKit in its main thread, whi
 
 ## Projects and environments
 
-A secret belongs to at most one project and has at most one environment (development, test, staging, production). The agent also sees the name, project, environment and note. Changing them needs no approval: the value and the approvals are not affected. The environment does not stop a command, but the approval window shows it.
+A secret belongs to at most one project and has at most one environment (development, test, staging, production). The project `Shared` is for keys that serve every project: the app lists it first, and the skill tells agents they may use it anywhere. It changes nothing about approvals. The agent also sees the name, project, environment and note. Changing them needs no approval: the value and the approvals are not affected. The environment does not stop a command, but the approval window shows it.
 
 The app suggests the environment from the kind and the name of the key. Several keys of one provider in the same project sit under one entry in the sidebar.
 

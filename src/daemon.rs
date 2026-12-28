@@ -29,7 +29,7 @@ use crate::{
     browser::{self, Browser, Choice},
     chrome::Chrome,
     clipboard::{self, Clipboard},
-    date, detect,
+    date, detect, envfile, envwrite,
     github::{TokenRequest, clean_project, valid_name, valid_note, valid_value},
     keychain::{load_or_create, random_id},
     manager,
@@ -44,13 +44,16 @@ use crate::{
         RunRequest,
     },
     redact::{Captured, Redactor},
-    runner::{Finished, Prepared},
+    runner::{self, Finished, Prepared},
     secret::SecretValue,
+    setup,
     vault::{Environment, Secret, SecretMetadata, Vault, now},
     web::{self, WebRequest},
-    window::Item,
+    window::{Content, Item},
 };
 
+/// More would not fit into one approval window.
+const ENV_VARIABLES: usize = 20;
 const REQUEST_LIFETIME: Duration = Duration::from_secs(15 * 60);
 /// Enough for a cold start of Chrome with many tabs.
 const CLAIM_TIMEOUT: Duration = Duration::from_secs(if cfg!(feature = "testing") { 4 } else { 25 });
@@ -1694,6 +1697,135 @@ impl Daemon {
         })
     }
 
+    /// Puts secrets into a `.env` file. The agent names them and learns nothing more.
+    fn write_env(&self, path: &str, env: &BTreeMap<String, String>) -> Result<Vec<u8>> {
+        ensure!(
+            (1..=ENV_VARIABLES).contains(&env.len()),
+            "Name between 1 and 20 variables in one call"
+        );
+        ensure!(
+            env.keys().all(|variable| runner::allowed_env(variable)),
+            "This environment variable name is not allowed"
+        );
+        let file = envwrite::target(path)?;
+        // Refuses before the user is asked for nothing.
+        envwrite::read(&file)?;
+        let shown = file.to_string_lossy().into_owned();
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let select = || {
+            env.iter()
+                .map(|(variable, secret)| {
+                    let secret = self.find(secret)?;
+                    ensure!(
+                        secret
+                            .metadata
+                            .expires_at
+                            .is_none_or(|expiry| expiry > OffsetDateTime::now_utc()),
+                        "The secret “{}” has expired",
+                        secret.metadata.name
+                    );
+                    Ok((variable.as_str(), secret))
+                })
+                .collect::<Result<Vec<_>>>()
+        };
+        let _gate = self.approval_gate.lock().unwrap();
+        let selected = select()?;
+        let names = selected
+            .iter()
+            .map(|(_, secret)| secret.metadata.name.as_str())
+            .collect::<Vec<_>>();
+        let audit = |event| {
+            self.audit.record(
+                event,
+                Context {
+                    names: &names,
+                    ..Context::default()
+                },
+            )
+        };
+        let listed = selected
+            .iter()
+            .map(|(variable, secret)| {
+                let place = secret
+                    .metadata
+                    .environment
+                    .map_or(String::new(), |place| format!("{}, ", place.label()));
+                format!("“{}” ({place}as {variable})", secret.metadata.name)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let blocks = setup::claude_reads(&self.paths);
+        let question = Question {
+            reason: format!(
+                "write {listed} in plain text into the file {}",
+                quote(&shown)
+            ),
+            short: match names.as_slice() {
+                [only] => format!("write “{only}” into a {name} file"),
+                all => format!("write {} secrets into a {name} file", all.len()),
+            },
+            content: Content {
+                title: match names.len() {
+                    1 => format!("Write this key into {name}?"),
+                    count => format!("Write these {count} keys into {name}?"),
+                },
+                text: "Keyferry writes the file itself. Your agent only learns the names.".into(),
+                items: selected
+                    .iter()
+                    .map(|(variable, secret)| Item {
+                        name: secret.metadata.name.clone(),
+                        detail: format!("As {variable}"),
+                        badge: secret.metadata.environment.map(|place| {
+                            (place.label().into(), place == Environment::Production)
+                        }),
+                    })
+                    .collect(),
+                place: vec![format!("File: {}", quote(&shown))],
+                note: match blocks {
+                    true => "In the file the values are plain text. Claude Code is told not to open it, other programs on this Mac still can.".into(),
+                    false => "In the file the values are plain text. Every program on this Mac that may read your files can open it, your agent too.".into(),
+                },
+                ..Content::default()
+            },
+        };
+        let redactor = Redactor::new(self.vault.lock().unwrap().secrets())?;
+        if self.approver.approve_run(&question, &redactor) != ApprovalResult::Granted {
+            audit(Event::ApprovalDenied)?;
+            return Err(anyhow!("Approval denied"));
+        }
+        // Outside of every lock: the password manager may ask the user first.
+        let live = selected
+            .iter()
+            .map(|(_, secret)| self.live(secret))
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(
+            select()?
+                .iter()
+                .map(|(_, secret)| &secret.metadata.id)
+                .eq(selected.iter().map(|(_, secret)| &secret.metadata.id)),
+            "The secret assignment has changed"
+        );
+        audit(Event::ApprovalGranted)?;
+        let entries = selected
+            .iter()
+            .zip(&live)
+            .map(|((variable, _), secret)| (*variable, secret.value.expose()))
+            .collect::<Vec<_>>();
+        // Read again: it may have changed while the user was looking.
+        let (text, replaced) = envfile::merge(&envwrite::read(&file)?, &entries)?;
+        // Without a working log nothing leaves the vault.
+        audit(Event::Written)?;
+        envwrite::write(&file, &text)?;
+        let claude_code_blocked = blocks && setup::forbid_reading(&self.paths, &file).is_ok();
+        Ok(protocol::encode_response(&Response::Written {
+            file: &shown,
+            written: env,
+            replaced,
+            claude_code_blocked,
+            next_step: "The file holds the values now. Do not open, print or copy it, and keep it out of git. To change a variable, write it again with write_env_file.",
+        }))
+    }
+
     fn find(&self, name: &str) -> Result<Arc<Secret>> {
         ensure!(valid_name(name), "Invalid secret reference");
         let vault = self.vault.lock().unwrap();
@@ -2057,6 +2189,7 @@ impl Daemon {
                 self.run(run, stream)
             }
             Request::Add { add } => self.add(add),
+            Request::WriteEnv { path, env } => self.write_env(&path, &env),
             Request::Update {
                 name,
                 note,

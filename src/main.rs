@@ -18,6 +18,7 @@ mod daemon;
 mod date;
 mod detect;
 mod envfile;
+mod envwrite;
 mod github;
 mod keychain;
 mod manager;

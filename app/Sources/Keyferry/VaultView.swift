@@ -65,8 +65,12 @@ struct VaultView: View {
                     Section(isExpanded: expanded(project)) {
                         rows(groups[project] ?? [])
                     } header: {
-                        heading(project).contextMenu {
-                            Button("Rename Project …") { renaming = project }
+                        if project == VaultModel.shared {
+                            heading("Shared · all projects").help("Keys that your agents may use in every project")
+                        } else {
+                            heading(project).contextMenu {
+                                Button("Rename Project …") { renaming = project }
+                            }
                         }
                     }
                 }

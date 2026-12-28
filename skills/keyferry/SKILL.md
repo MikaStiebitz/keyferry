@@ -9,7 +9,7 @@ Keyferry keeps the user's secrets in a local vault. You work with names such as 
 
 ## Workflow
 
-1. **Look first.** Call `list_secrets`. Reuse a secret that fits the service, the rights you need and the project you work in: `project` groups secrets, and a secret of another project is not yours to use unless the user says so. Several keys of one service differ in `environment` (`development`, `test`, `staging`, `production`): take the one the task names, otherwise the least critical, and never pick `production` on your own.
+1. **Look first.** Call `list_secrets`. Reuse a secret that fits the service, the rights you need and the project you work in: `project` groups secrets, and a secret of another project is not yours to use unless the user says so. The project `Shared` is the exception: its keys (an AI provider, a mail service, a registry) serve every project. When the user wants a key for all their projects, store it with `project` `Shared`. Several keys of one service differ in `environment` (`development`, `test`, `staging`, `production`): take the one the task names, otherwise the least critical, and never pick `production` on your own.
 2. **Nothing fits, and it is GitHub:** call `request_github_token` with the narrowest permissions and a short lifetime, and set `project`. If the work has a known end date, pass it as `expires_on` (`YYYY-MM-DD`), otherwise use `expires_in_days`. Then follow "While a request is open".
 3. **Nothing fits, and it is another service:** call `request_secret` with the page where the key is created (as deep a link as you know, look it up if unsure), the form fields in `fill` (visible label to value, with as little access as possible; menus and radio buttons take the text of the option, and two fields with the same label are told apart by the heading above them; name every required field, also those that only appear after another choice) and `project`. Then follow "While a request is open". Only when the service has no such page, ask the user to add the value in the Keyferry app (⌘N).
 4. **It does not have to come from a website.** Pick the way that needs nobody to copy anything, see "Other ways to get a secret".
@@ -30,6 +30,16 @@ Keyferry keeps the user's secrets in a local vault. You work with names such as 
 | Only the user has it | They add it in the Keyferry app (⌘N). |
 
 If a service has a command line tool or an API that creates keys and a stored secret may use it, prefer that to the website: it needs no browser at all. The vault is only on this Mac: if a key can never be replaced, mention once that a backup makes sense, and go on.
+
+## A program that reads a `.env` file
+
+`run_with_secrets` is the better way, because nothing is written to disk. When the project reads its keys from a file, or the user asks for them there, call `write_env_file`:
+
+```json
+{ "path": "/path/to/project/.env.local", "env": { "STRIPE_SECRET_KEY": "shop-stripe-test", "OPENAI_API_KEY": "openai" } }
+```
+
+Keyferry writes the file itself, you only learn the names. The user confirms every time. Lines of other variables stay. git must ignore the file: add it to `.gitignore` first if it does not. Afterwards the file holds the values in plain text, so **never open, search, print or copy it**, not with a script either. Claude Code blocks its file tools for it. To change or add a variable, call `write_env_file` again. For variables without secrets, ask the user, or put them in another file such as `.env.defaults`.
 
 ## While a request is open
 
@@ -53,7 +63,7 @@ If a service has a command line tool or an API that creates keys and a stored se
 
 - There is no shell. For pipes or variables use `["/bin/sh", "-c", "..."]` and refer to the secret as `"$NAME"`.
 - The user confirms every new combination of command, folder and secret with Touch ID. Later runs of exactly the same command pass without a prompt, so keep command lines stable: put changing input data in files, not in arguments. If you edit a script that an approved command runs, tell the user what changed before you run it again: the approval covers the command line, not the script's content.
-- When a program reads a key only from a file (`.p8`, service account, SSH key), list the variable in `as_files` too. It then holds the path of a file that exists only in memory and only while the command runs. Never write a stored value to a file yourself.
+- When a program reads a key only from a file (`.p8`, service account, SSH key), list the variable in `as_files` too. It then holds the path of a file that exists only in memory and only while the command runs. Never write a stored value to a file yourself, apart from `write_env_file`.
 - Say in one sentence what a command does before you start it. The user sees the full command in the prompt.
 - To set a secret at another place, pipe it into the tool that stores it: `["/bin/sh", "-c", "printf %s \"$STRIPE_API_KEY\" | gh secret set STRIPE_API_KEY --repo owner/name"]`. `vercel env add NAME production` and `wrangler secret put NAME` read the value the same way. Do this only when the user asked for it, and never pass the value as an argument.
 - To limit how long a stored secret can be used, call `set_expiry` with an exact date. The user confirms it with Touch ID. The date at the provider stays as it is.
@@ -79,8 +89,8 @@ A missing certificate, signing key or service account is the same case: request 
 
 ## Rules
 
-- Never print, encode, split, log or write a secret to a file (piping it into a tool that stores it, as shown above, is fine), and never build a command whose purpose is to reveal one. Output is redacted, but do not rely on it.
-- Do not read `.env` files, shell history, the keychain or the clipboard to find a value. For `.env` files there is `import_env_file`.
+- Never print, encode, split, log or write a secret to a file yourself (`write_env_file` and piping it into a tool that stores it, as shown above, are fine), and never build a command whose purpose is to reveal one. Output is redacted, but do not rely on it.
+- Do not read `.env` files, shell history, the keychain or the clipboard to find a value. For `.env` files there is `import_env_file` to take keys out and `write_env_file` to put them in.
 - If the user pastes a key into the chat, do not repeat or use it. Suggest replacing it, because it is now in the transcript.
 - If an approval is denied, stop and ask. Do not try a variant of the command.
 - `[keyferry:NAME]` in output marks a redacted value. That is expected, not an error.

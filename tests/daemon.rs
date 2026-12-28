@@ -1145,3 +1145,123 @@ fn a_name_belongs_to_the_request_that_asks_for_it() {
     assert_eq!(status(&first)["missing"], json!(["r2-id"]));
     assert_eq!(names(&fixture), ["r2-secret", "later"]);
 }
+
+#[test]
+fn secrets_go_into_env_files_without_reaching_the_caller() {
+    let fixture = Fixture::start("allow");
+    fixture.seed();
+    let claude = fixture.path().join("home/.claude");
+    fs::create_dir_all(claude.join("rules")).unwrap();
+    fs::write(claude.join("rules/keyferry.md"), "rule").unwrap();
+    fs::write(
+        claude.join("settings.json"),
+        r#"{"theme": "dark", "permissions": {"deny": ["Bash(rm:*)"]}, "model": "x"}"#,
+    )
+    .unwrap();
+    let folder = fs::canonicalize(fixture.path()).unwrap().join("shop");
+    fs::create_dir(&folder).unwrap();
+    let file = folder.join(".env.local");
+    let write = |path: &Path, variable: &str| {
+        fixture.request(json!({"type": "WriteEnv", "path": path, "env": {variable: NAME}}))
+    };
+
+    let reply = write(&file, "TOKEN");
+    assert_eq!(reply["written"], json!({"TOKEN": NAME}), "{reply}");
+    assert_eq!(reply["claude_code_blocked"], true);
+    assert!(!reply.to_string().contains(VALUE));
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        format!("TOKEN={VALUE}\n")
+    );
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    fs::write(&file, "PORT=3000\nTOKEN=old\n").unwrap();
+    assert_eq!(write(&file, "TOKEN")["replaced"], json!(["TOKEN"]));
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        format!("PORT=3000\nTOKEN={VALUE}\n")
+    );
+    // Asked every time, and the rule is there once, behind what was there.
+    assert_eq!(fixture.approvals().len(), 2);
+    let settings = fs::read_to_string(claude.join("settings.json")).unwrap();
+    let rule = format!("Read(/{})", file.display());
+    assert_eq!(settings.matches(&rule).count(), 1, "{settings}");
+    let order = ["theme", "Bash(rm:*)", &rule, "model"].map(|part| settings.find(part).unwrap());
+    assert!(order.is_sorted(), "{settings}");
+    let history = fixture.request(json!({"type": "History", "limit": 100}));
+    assert!(history.to_string().contains("written"), "{history}");
+
+    for (path, variable) in [
+        (folder.join("notes.txt"), "TOKEN"),
+        (folder.join(".env.example"), "TOKEN"),
+        (file.clone(), "PATH"),
+        (file.clone(), "A=B"),
+    ] {
+        assert!(write(&path, variable)["error"].is_string(), "{variable}");
+    }
+    assert_eq!(fixture.approvals().len(), 2);
+    assert!(!folder.join("notes.txt").exists());
+
+    let added = fixture.request(json!({"type": "Add", "name": "openai", "value": "sk-abcdefghij0123456789", "project": " shared "}));
+    assert_eq!(added, json!({"ok": true}));
+    assert!(
+        fixture
+            .request(json!({"type": "List"}))
+            .to_string()
+            .contains(r#""project":"Shared""#)
+    );
+}
+
+#[test]
+fn a_denied_write_leaves_no_file() {
+    let fixture = Fixture::start("deny");
+    fixture.seed();
+    let file = fixture.path().join(".env");
+    let reply = fixture.request(json!({"type": "WriteEnv", "path": file, "env": {"T": NAME}}));
+    assert_eq!(reply, json!({"error": "Approval denied"}));
+    assert!(!file.exists());
+    assert!(!fixture.path().join("home/.claude/settings.json").exists());
+}
+
+#[test]
+fn an_env_file_that_git_would_commit_is_refused() {
+    let fixture = Fixture::start("allow");
+    fixture.seed();
+    let folder = fixture.path().join("repo");
+    fs::create_dir(&folder).unwrap();
+    let git = |arguments: &[&str]| {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(&folder)
+            .args(arguments)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    git(&["init", "--quiet"]);
+    let mut session = Session::start(Path::new(BINARY), fixture.path());
+    let file = folder.join(".env");
+    let write = |session: &mut Session| {
+        session.tool("write_env_file", json!({"path": file, "env": {"T": NAME}}))
+    };
+    let reply = write(&mut session);
+    assert!(reply.to_string().contains(".gitignore"), "{reply}");
+    assert!(!file.exists());
+
+    fs::write(folder.join(".gitignore"), ".env\n").unwrap();
+    let reply = write(&mut session);
+    assert_eq!(
+        reply["structuredContent"]["written"],
+        json!({"T": NAME}),
+        "{reply}"
+    );
+    assert!(!reply.to_string().contains(VALUE));
+
+    git(&["add", "--force", ".env"]);
+    let reply = write(&mut session);
+    assert!(reply.to_string().contains("tracks"), "{reply}");
+}

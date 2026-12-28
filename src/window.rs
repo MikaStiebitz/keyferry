@@ -30,6 +30,8 @@ use objc2_local_authentication_embedded_ui::LAAuthenticationView;
 const WIDTH: f64 = 440.0;
 const NOTE_WIDTH: f64 = 340.0;
 const MARGIN: f64 = 22.0;
+/// With more keys than this, each gets one line, so that the buttons stay on the screen.
+const ROOMY: usize = 6;
 /// Up to here a command is shown as a whole. A longer one can be scrolled.
 const COMMAND_HEIGHT: f64 = 260.0;
 
@@ -294,9 +296,11 @@ impl Shown {
         });
         body.addArrangedSubview(&head(content, inner, &panel, main));
         if !content.items.is_empty() {
-            let list = stack(NSUserInterfaceLayoutOrientation::Vertical, 10.0, main);
+            let compact = content.items.len() > ROOMY;
+            let gap = if compact { 5.0 } else { 10.0 };
+            let list = stack(NSUserInterfaceLayoutOrientation::Vertical, gap, main);
             for item in &content.items {
-                list.addArrangedSubview(&row(item, inner - 28.0, main));
+                list.addArrangedSubview(&row(item, inner - 28.0, compact, main));
             }
             body.addArrangedSubview(&filled(&list, inner, main));
         }
@@ -314,6 +318,11 @@ impl Shown {
                 part.addArrangedSubview(&text(place, &small(false), &secondary(), inner, main));
             }
             body.addArrangedSubview(&part);
+        } else {
+            // Without a command, such as the file that is written to.
+            for place in &content.place {
+                body.addArrangedSubview(&text(place, &small(false), &secondary(), inner, main));
+            }
         }
         if !content.note.is_empty() {
             body.addArrangedSubview(&text(&content.note, &normal(), &secondary(), inner, main));
@@ -572,7 +581,7 @@ fn icon() -> Option<Retained<NSImage>> {
     Some(workspace.iconForFile(&*app.path()?))
 }
 
-fn row(item: &Item, width: f64, main: MainThreadMarker) -> Retained<NSStackView> {
+fn row(item: &Item, width: f64, compact: bool, main: MainThreadMarker) -> Retained<NSStackView> {
     let words = stack(NSUserInterfaceLayoutOrientation::Vertical, 2.0, main);
     let top = stack(NSUserInterfaceLayoutOrientation::Horizontal, 8.0, main);
     let strong = NSFont::systemFontOfSize_weight(13.0, unsafe { NSFontWeightMedium });
@@ -585,18 +594,30 @@ fn row(item: &Item, width: f64, main: MainThreadMarker) -> Retained<NSStackView>
         text(title, &small(true), &color, 90.0, main)
     });
     let rest = width - if badge.is_some() { 98.0 } else { 0.0 };
+    let beside = compact && !item.detail.is_empty();
+    let name_width = if beside { rest / 2.0 } else { rest };
     top.addArrangedSubview(&text(
         &item.name,
         &strong,
         &NSColor::labelColor(),
-        rest,
+        name_width,
         main,
     ));
+    if beside {
+        top.addArrangedSubview(&text(
+            // In one line the name of the variable says enough.
+            item.detail.strip_prefix("As ").unwrap_or(&item.detail),
+            &small(false),
+            &secondary(),
+            rest - name_width - 8.0,
+            main,
+        ));
+    }
     if let Some(badge) = badge {
         top.addArrangedSubview(&badge);
     }
     words.addArrangedSubview(&top);
-    if !item.detail.is_empty() {
+    if !item.detail.is_empty() && !compact {
         words.addArrangedSubview(&text(
             &item.detail,
             &small(false),

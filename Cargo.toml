@@ -1,6 +1,6 @@
 [package]
 name = "keyferry"
-version = "0.2.3"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"
 description = "A local secrets vault for AI agents on the Mac"
@@ -30,7 +30,8 @@ rmcp = { version = "3.17.0", features = ["server", "transport-io", "macros", "sc
 security-framework = "3.7.0"
 security-framework-sys = "2.17.0"
 serde = { version = "1.0.230", features = ["derive"] }
-serde_json = { version = "1.0.157", features = ["raw_value"] }
+# preserve_order: settings files of the user keep their order when a line is added.
+serde_json = { version = "1.0.157", features = ["preserve_order", "raw_value"] }
 sha2 = "0.11.3"
 time = { version = "0.3.55", features = ["formatting", "parsing", "macros", "serde"] }
 tokio = { version = "1.55.0", features = ["rt", "macros", "io-std"] }

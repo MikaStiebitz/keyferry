@@ -95,13 +95,13 @@ struct NewSecretView: View {
                 Field(label: "Project", focused: focus == .project) {
                     HStack {
                         TextField("Project", text: $project, prompt: Text("Shop")).focused($focus, equals: .project)
-                        if !model.projects.isEmpty {
-                            Menu("Choose an existing project", systemImage: "chevron.down") {
-                                ForEach(model.projects, id: \.self) { name in Button(name) { project = name } }
+                        Menu("Choose a project", systemImage: "chevron.down") {
+                            ForEach(model.choices, id: \.self) { name in
+                                Button(name == VaultModel.shared ? "Shared with all projects" : name) { project = name }
                             }
-                            .menuStyle(.button).buttonStyle(.plain).labelStyle(.iconOnly)
-                            .menuIndicator(.hidden).fixedSize()
                         }
+                        .menuStyle(.button).buttonStyle(.plain).labelStyle(.iconOnly)
+                        .menuIndicator(.hidden).fixedSize()
                     }
                 } hint: {
                     if project.count > 40 { problem("At most 40 characters.") }
@@ -159,7 +159,7 @@ struct NewSecretView: View {
     /// Fills in the name until the user picks their own: provider and project say it all.
     private func suggest() {
         guard let detected, name == suggested else { return }
-        let plain = project.lowercased()
+        let plain = (project == VaultModel.shared ? "" : project.lowercased())
             .replacing("ä", with: "ae").replacing("ö", with: "oe").replacing("ü", with: "ue").replacing("ß", with: "ss")
             .folding(options: .diacriticInsensitive, locale: nil)
         // A reference already names the entry: op://Vault/Item/field

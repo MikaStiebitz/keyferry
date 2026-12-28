@@ -213,12 +213,12 @@ struct ProjectChoices: View {
     let create: () -> Void
 
     var body: some View {
-        ForEach(model.projects, id: \.self) { project in
-            Toggle(project, isOn: Binding(
+        ForEach(model.choices, id: \.self) { project in
+            Toggle(project == VaultModel.shared ? "Shared with all projects" : project, isOn: Binding(
                 get: { secret.project == project },
                 set: { on in Task { await model.update(secret, project: on ? project : "") } }))
         }
-        if !model.projects.isEmpty { Divider() }
+        Divider()
         Button("New Project …", action: create)
     }
 }

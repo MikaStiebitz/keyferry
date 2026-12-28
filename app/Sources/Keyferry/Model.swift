@@ -229,9 +229,19 @@ final class VaultModel {
         return shelves
     }
 
+    /// Keys in this group serve every project. The service spells it this way.
+    static let shared = "Shared"
+
+    /// The shared group comes first, the others by name.
     var projects: [String] {
-        Set(secrets.compactMap(\.project)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        Set(secrets.compactMap(\.project)).sorted {
+            if ($0 == Self.shared) != ($1 == Self.shared) { return $0 == Self.shared }
+            return $0.localizedStandardCompare($1) == .orderedAscending
+        }
     }
+
+    /// The groups to choose from: the shared one is always there.
+    var choices: [String] { [Self.shared] + projects.filter { $0 != Self.shared } }
 
     /// Color of what the window currently shows.
     var tint: Color { draftTint ?? selected?.kind.color ?? .accentFill }

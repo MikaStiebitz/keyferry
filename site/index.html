@@ -55,7 +55,7 @@
       <p><span>agent uses</span><code>GH_TOKEN = github-docs-1</code></p>
       <p><span>agent reads</span><code>token: <mark>[keyferry:github-docs-1]</mark></code></p>
     </div>
-    <p class="note">This works on GitHub and on any other website: Stripe, Cloudflare, OpenAI, and also Apple, where the key is a file. It opens in your own browser, where you are usually signed in already. Keys from a <code>.env</code> file, from a command or from a key file go into the vault as well, without a website. Your agent never sees any of them.</p>
+    <p class="note">This works on GitHub and on any other website: Stripe, Cloudflare, OpenAI, and also Apple, where the key is a file. It opens in your own browser, where you are usually signed in already. Keys from a <code>.env</code> file, from a command or from a key file go into the vault as well, without a website. And if your project reads its keys from <code>.env</code>, Keyferry writes them there for you. Your agent never gets any of them.</p>
   </section>
 
   <section class="vault">
@@ -97,7 +97,7 @@
 
   <section class="limits">
     <h2>What it can’t do for you</h2>
-    <p>Your keys are encrypted on your Mac, and no function hands their values back to a program. But a command you approve gets the real key and could send it anywhere. So read the command in the approval window. That is where you decide.</p>
+    <p>Your keys are encrypted on your Mac, and no function hands their values back to a program. But a command you approve gets the real key and could send it anywhere. So read the command in the approval window. That is where you decide. A <code>.env</code> file you ask Keyferry to write holds plain text, which other programs on your Mac can read.</p>
     <p><a href="https://github.com/MikaStiebitz/keyferry#security">All security rules and known limits</a></p>
   </section>
   <footer>

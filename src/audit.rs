@@ -26,6 +26,8 @@ pub enum Event {
     Replaced,
     Updated,
     Copied,
+    /// Secrets went into a `.env` file.
+    Written,
     Cancelled,
     Expired,
     Started,
