@@ -2,6 +2,13 @@
 
 The app shows the lines of every newer version before you update.
 
+## 0.2.3
+
+- **A new approval window.** Instead of a warning full of text, you now see at a glance which keys a command gets, from which environment, and the command itself. Touch ID works right in that window.
+- **Keyferry tells you when it needs you.** If a website wants you to sign in, to confirm who you are or to click once while you are doing something else, a small note appears at the top right. “Show Page” takes you there, and it goes away by itself.
+- **Keys that come as a file:** Keyferry now clicks “Download” itself, for example at Apple, and saves the file in the vault. It does so only once, because some services give out a key only once. Certificates and key stores (.cer, .p12, .mobileprovision, .jks) work, too.
+- Pages that ask for a passkey or an app instead of a password, such as “Confirm access” at GitHub, are now recognized as signing in. Before, your agent tried for minutes and nobody told you.
+
 ## 0.2.2
 
 - **Requests no longer open in another browser** when you have chosen Chrome. After an update, Chrome could go on running an old part of the extension, which did not take requests any more, and Keyferry then switched to your default browser. The extension now notices this and renews itself with the next request.
