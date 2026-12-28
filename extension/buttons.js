@@ -5,16 +5,20 @@
 globalThis.KeyferryButtons = (() => {
   const Dom = globalThis.KeyferryDom;
   // The button that creates the key.
-  const CREATE = /\b(generate|create|issue|erstellen|erzeugen|generieren)\b/i;
+  const CREATE = /\b(generate|create|issue|register|registrieren|erstellen|erzeugen|generieren)\b/i;
   const ADD = /\b(add|new|hinzufügen|anlegen|neue[rsn]?)\b/i;
   const KEY = /\b(tokens?|(api|access|secret)?[ -]?keys?|secrets?|credentials?|schlüssel|apikeys?)\b/i;
   // Without a word about keys, "Create" could be a project or a team.
-  const BARE = /^(create|generate|issue|erstellen|erzeugen|generieren)( (new|now|neu|jetzt))?$/i;
+  const BARE = /^(create|generate|issue|register|registrieren|erstellen|erzeugen|generieren)( (new|now|neu|jetzt))?$/i;
   // The one that goes on to the next page of a form.
   const ONWARD = /^(next|continue|proceed|review|weiter|fortfahren)\b/i;
   // Buttons on the way there, if the agent names them.
-  const STEP = /\b(next|continue|proceed|review|weiter|fortfahren|advanced|erweitert|more|mehr|configure|select|choose|auswählen|custom|classic|granular|restricted|standard|template|api|developers?|settings|einstellungen|permissions?|berechtigungen|scopes?|get started|integrations?)\b/i;
-  const NEVER = /\b(delete|remove|revoke|cancel|pay|payment|billing|buy|order|purchase|checkout|transfer|upgrade|downgrade|subscribe|unsubscribe|invite|disable|deactivate|turn off|rotate|roll|regenerate|reset|publish|deploy|accept|agree|authorize|approve|grant|confirm|log ?out|sign ?out|disconnect|uninstall|archive|send|share|reveal|show|copy|export|leave|activate|enable|trial|join|donate|make (it |this )?public|anzeigen|kopieren|löschen|entfernen|widerrufen|abbrechen|bezahlen|kaufen|kündigen|deaktivieren|zurücksetzen|abmelden|zustimmen|akzeptieren|bestätigen|verlassen|aktivieren|einschalten|beitreten|teilen|veröffentlichen|testversion|probeabo)(?![a-zäöüß])/i;
+  const STEP = /\b(next|continue|proceed|review|weiter|fortfahren|advanced|erweitert|more|mehr|configure|select|choose|auswählen|custom|classic|granular|restricted|standard|template|api|developers?|settings|einstellungen|permissions?|berechtigungen|scopes?|get started|integrations?|submit|finish|save|speichern)\b/i;
+  // Some keys come as a file. The second one is clear enough without a hint of the agent.
+  const DOWNLOAD = /\b(download|herunterladen)\b/i;
+  const FILE = /^(download|herunterladen)$|^download\b.*\b((api|secret|private|auth)?[ -]?keys?|credentials?|certificates?|secrets?|tokens?|json|pem|p8|p12)\b|\b(schlüssel|zertifikat|profil)\b.*\bherunterladen$|^download\b.*\bprofile$/i;
+  const OTHER_FILE = /\b(public|öffentlich\w*|sample|example|beispiel|docs?|documentation|app|sdk|cli|extension|invoice|rechnung|report|logs?)\b/i;
+  const NEVER = /\b(passkeys?|(security|hardware) keys?|sicherheitsschlüssel|delete|remove|revoke|cancel|pay|payment|billing|buy|order|purchase|checkout|transfer|upgrade|downgrade|subscribe|unsubscribe|invite|disable|deactivate|turn off|rotate|roll|regenerate|reset|publish|deploy|accept|agree|authorize|approve|grant|confirm|log ?out|sign ?out|disconnect|uninstall|archive|send|share|reveal|show|copy|export|leave|activate|enable|trial|join|donate|make (it |this )?public|anzeigen|kopieren|löschen|entfernen|widerrufen|abbrechen|bezahlen|kaufen|kündigen|deaktivieren|zurücksetzen|abmelden|zustimmen|akzeptieren|bestätigen|verlassen|aktivieren|einschalten|beitreten|teilen|veröffentlichen|testversion|probeabo)(?![a-zäöüß])/i;
   const COPY = /^(copy|kopieren)$|^copy\b.*\b(clipboard|key|token|secret|value|password|id|credentials?)$|\bkopieren$/i;
   const COOKIES = /\b(cookies?|consent|datenschutz)\b/i;
   const REAL = 'button,input[type=submit],[role=button]';
@@ -103,8 +107,26 @@ globalThis.KeyferryButtons = (() => {
     }
   }
 
+  // What gives a file: also links without an address, and ones to data in the page.
+  function downloads(host = location.hostname) {
+    const area = top();
+    const gives = (element) => usable(element) && DOWNLOAD.test(label(element)) && (!area || Dom.holds(area, element)) &&
+      (!element.matches('a[href]') || /^(blob|data|javascript):/i.test(element.href) || leads(element, host));
+    const all = Dom.all(document, `${PRESSABLE},a`).filter(gives);
+    return (all.length ? all : cards().filter(gives)).filter((element, at, list) => !list.some((other) => other !== element && element.contains(other)));
+  }
+
+  // The one that gives the key as a file. `sure` if the page says so itself.
+  function file(host, fits = () => true) {
+    const found = downloads(host).filter((element) => FILE.test(label(element)) && !OTHER_FILE.test(label(element)) && fits(element));
+    if (found.length !== 1) return undefined;
+    const heads = [...(top() ?? document).querySelectorAll('h1,h2,h3,[role=heading]')].map((node) => node.textContent);
+    const sure = KEY.test(label(found[0])) || heads.some((text) => DOWNLOAD.test(text) && (KEY.test(text) || /\b(certificate|profile|zertifikat|profil)\b/i.test(text)));
+    return { button: found[0], sure };
+  }
+
   return {
-    REAL, label, usable, aboutKeys, named, creates, creators, top,
+    REAL, label, downloads, file, usable, aboutKeys, named, creates, creators, top,
 
     // The one button that creates the key, if that is clear. `names` are the buttons that
     // the agent named, the last one first.
@@ -130,8 +152,10 @@ globalThis.KeyferryButtons = (() => {
       const rank = (element) => [CREATE, ADD, KEY, ONWARD, STEP].filter((list) => list.test(label(element))).length;
       const area = top();
       const boxes = about ? cards() : [];
-      return [...Dom.all(document, PRESSABLE), ...boxes].filter(usable).filter((element) => {
+      const files = downloads(host);
+      return [...new Set([...Dom.all(document, PRESSABLE), ...boxes, ...files])].filter(usable).filter((element) => {
         if (area && !Dom.holds(area, element)) return false;
+        if (files.includes(element)) return true;
         if (element.matches('a[href]')) return rank(element) > 0 && leads(element, host);
         return rank(element) > 0 || (about && (boxes.includes(element) || choice(element)));
       }).map((element) => [element, rank(element)]).sort((one, two) => two[1] - one[1]).map(([element]) => element);

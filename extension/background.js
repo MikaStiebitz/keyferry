@@ -3,7 +3,7 @@
 const HOST = 'dev.keyferry.host';
 // Of this very code. Started again after an update, Chrome reads the new manifest and may
 // still run an old copy of this file, so the manifest does not tell.
-const VERSION = '0.2.2';
+const VERSION = '0.2.3';
 const UNAVAILABLE = { ok: false, message: 'Keyferry does not answer. Open the Keyferry app, then try again.' };
 const ENDED = { ok: false, message: 'This request has ended. Ask your AI to request the key again, or add it in the Keyferry app (⌘N).' };
 const REFUSED = { ok: false, message: 'Invalid message.' };
@@ -127,10 +127,11 @@ const PRESSES = 24;
 const CREATIONS = 3;
 const OPENINGS = 6;
 const RETURNS = 3;
+const FILES = 6;
 const ARRIVES = 10_000; // A page so soon after Keyferry pressed something is its doing.
 const FRESH = {
   pressed: [], presses: 0, created: [], openings: [], opened: null, seen: [], granted: null, stopped: false, partly: false,
-  prepared: 0, returns: 0, paths: [], until: 0,
+  prepared: 0, returns: 0, paths: [], until: 0, files: [],
 };
 let noting = Promise.resolve();
 const note = (id, change) => (noting = noting.catch(() => {}).then(async () => {
@@ -167,6 +168,22 @@ const notes = {
       return next;
     });
     return { ok: Boolean(now), refused: !now, pressed: now ? now.pressed : undefined };
+  },
+  // The button that gives the key as a file. Some services do that only once, so each one
+  // is pressed once for each version of a request.
+  file: async ({ request_id: id, revision, key, name, path, load, url, seen }) => {
+    const at = Date.now();
+    const now = await note(id, (now) => {
+      const entry = `${revision} ${key}`.slice(0, 400);
+      if (!Number.isInteger(revision) || typeof path !== 'string' || now.files.includes(entry) || now.files.length >= FILES) return false;
+      return {
+        ...now, files: [...now.files, entry], opened: null,
+        created: [...new Set([...now.created, revision])],
+        seen: now.created.includes(revision) ? now.seen : prints(seen),
+        pressed: typeof name === 'string' ? [...now.pressed, { name: name.slice(0, 300), path, load, url, at }] : now.pressed,
+      };
+    });
+    return { ok: Boolean(now), pressed: now ? now.pressed : undefined };
   },
   // The button was gone before it could be pressed.
   missed: ({ request_id: id, name, opening }) => noted(id, (now) => ({
@@ -253,6 +270,7 @@ async function withState(message, reply) {
     Object.assign(reply.request, {
       created: mine.created.includes(reply.request.revision),
       pressed: mine.pressed, opened: mine.opened === reply.request.revision, seen: mine.seen, stopped: mine.stopped, partly: mine.partly,
+      file: mine.files.some((entry) => entry.startsWith(`${reply.request.revision} `)),
       granted: mine.granted?.host === reply.request.host,
       // The agent changed the request after the human said yes.
       changed: mine.granted?.revision !== reply.request.revision,

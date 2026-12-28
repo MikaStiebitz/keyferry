@@ -54,10 +54,35 @@ impl PageState {
         !matches!(self, Self::Ready | Self::Elsewhere | Self::Created)
     }
 
+    /// Title and text for the user, if nothing goes on without them.
+    pub fn note(self, name: &str, host: &str) -> Option<(String, String)> {
+        Some(match self {
+            Self::Elsewhere | Self::SignIn => (
+                format!("Please sign in to {host}"),
+                format!("Your agent needs “{name}”. Keyferry goes on by itself afterwards."),
+            ),
+            Self::Ready | Self::NeedsClick => (
+                format!("One click for “{name}”"),
+                format!("The page of {host} is ready. Check it and confirm there."),
+            ),
+            Self::Background => (
+                format!("Please bring {host} to the front"),
+                format!("The page does not react in the background. Your agent needs “{name}”."),
+            ),
+            Self::KeyNotSeen => (
+                format!("Please look at {host}"),
+                format!(
+                    "Keyferry does not see the key for “{name}” yet. If the page shows it, copy it there."
+                ),
+            ),
+            _ => return None,
+        })
+    }
+
     pub fn next_step(self) -> &'static str {
         match self {
             Self::Ready => {
-                "The form is filled in. Tell the user to check it and to click \"Create key\" on Keyferry's panel at the top right of the page. Keyferry then creates and stores the key. Keep waiting."
+                "The form is filled in. Tell the user to check it and to click \"Create key\" (or \"Download key\") on Keyferry's panel at the top right of the page. Keyferry then creates and stores the key. Keep waiting."
             }
             Self::Elsewhere | Self::SignIn => {
                 "The page wants the user to sign in or enter a code. Tell them, and keep waiting. Keyferry goes on by itself afterwards."
@@ -75,7 +100,7 @@ impl PageState {
                 "Some fields could not be set; `problem` says why. Send the same request again, with the same name and url, and correct `fill` with the names and options in `page`. Also answer `other_fields` with `open`: the page wants to know them before it goes on. If a field is behind another button, name that button in `press`. The open page takes over the change. If it needs more access than the task does, ask the user. If it fails twice and you have browser tools for the user's Chrome, fill in the form there yourself, do not press the button that creates the key, and send the same request with `prepared`: true."
             }
             Self::NoButton => {
-                "The form is filled in, but the button to go on is not clear. Send the same request again, with the same name and url, and name the button from `page` in `press`. A button in `disabled_buttons` waits for something: look for a field that is missing."
+                "The form is filled in, but the button to go on is not clear. Send the same request again, with the same name and url, and name the button from `page` in `press`. A button in `disabled_buttons` waits for something: look for a field that is missing. If the key comes as a file, name its download button: Keyferry presses it and stores the file."
             }
             Self::NotAccepted => {
                 "The website did not accept the form. Correct `fill` with what `page` says and send the same request again, with the same name and url."
@@ -84,7 +109,7 @@ impl PageState {
                 "The key was requested on the page, and Keyferry waits for it to appear. Keep waiting."
             }
             Self::KeyNotSeen => {
-                "The key was requested, but Keyferry does not see one on the page. Ask the user to look at it. If it shows the key, they copy it there: Keyferry notices that and stores it. If it shows the form again, correct `fill` and send the same request again. Never look at the page yourself, it may show the key."
+                "The key was requested, but Keyferry does not see one on the page. Ask the user to look at it. If it shows the key, they copy it there, and if it offers a file, they download it there: Keyferry notices that and stores it. If it shows the form again, correct `fill` and send the same request again. Never look at the page yourself, it may show the key."
             }
             Self::SeveralKeys => {
                 "The page shows values, listed by their label in `values`, but it is not clear that one of them is the key. If one is, send the same request again, with the same name and url, and name its label in `take`, and others that you need too in `also`, for example {\"r2-key-id\": \"Access Key ID\"}. If none is, ask the user to make the page show the key and to copy it there."

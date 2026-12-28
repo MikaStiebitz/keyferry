@@ -30,7 +30,7 @@ const NAME_MAX: usize = 40;
 pub type Permissions = std::collections::BTreeMap<String, String>;
 
 /// Where a secret counts. Tells an agent which of several keys is the harmless one.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Environment {
     Development,

@@ -1,42 +1,22 @@
 use std::{
-    ptr,
     sync::{LazyLock, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
 
 use block2::RcBlock;
-use core_foundation::{base::TCFType, string::CFString};
-use core_foundation_sys::{base::CFOptionFlags, string::CFStringRef, url::CFURLRef};
 use objc2::{rc::autoreleasepool, runtime::Bool};
 use objc2_foundation::{NSError, NSString};
 use objc2_local_authentication::{LAContext, LAPolicy};
 use regex::Regex;
 
+use crate::window::{self, Content, Event, Item, Window};
+
 const TIMEOUT: Duration = Duration::from_secs(120);
 const QUESTION_TIMEOUT: Duration = Duration::from_secs(600);
-// Levels of CFUserNotification.
-const NOTE: CFOptionFlags = 1;
-const CAUTION: CFOptionFlags = 2;
 static INVISIBLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[\p{Default_Ignorable_Code_Point}\p{Bidi_Control}\p{Zl}\p{Zp}]").unwrap()
 });
-
-unsafe extern "C" {
-    fn CFUserNotificationDisplayAlert(
-        timeout: f64,
-        flags: CFOptionFlags,
-        icon: CFURLRef,
-        sound: CFURLRef,
-        localization: CFURLRef,
-        header: CFStringRef,
-        message: CFStringRef,
-        default_button: CFStringRef,
-        alternate_button: CFStringRef,
-        other_button: CFStringRef,
-        response: *mut CFOptionFlags,
-    ) -> i32;
-}
 
 // Unlike NSWorkspace, these do not need a run loop on the main thread.
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -52,49 +32,221 @@ pub enum ApprovalResult {
     Denied,
 }
 
-pub trait Approver: Send + Sync {
-    fn approve(&self, reason: &str) -> ApprovalResult;
+/// What the user is asked to allow.
+#[derive(Clone, Default)]
+pub struct Question {
+    /// One sentence that says everything.
+    pub reason: String,
+    /// The short version for the window of macOS that asks for the password. It
+    /// begins in the middle of a sentence.
+    pub short: String,
+    /// What the window shows. Its buttons are always the same.
+    pub content: Content,
+}
 
-    fn approve_run(&self, reason: &str, _redactor: &crate::redact::Redactor) -> ApprovalResult {
-        self.approve(reason)
+impl Question {
+    pub fn new(title: &str, note: &str, reason: &str) -> Self {
+        Self {
+            reason: reason.into(),
+            short: reason.into(),
+            content: Content {
+                title: title.into(),
+                text: note.into(),
+                ..Content::default()
+            },
+        }
+    }
+
+    pub fn about(mut self, item: Item) -> Self {
+        self.content.items.push(item);
+        self
+    }
+}
+
+pub trait Approver: Send + Sync {
+    fn approve(&self, question: &Question) -> ApprovalResult;
+
+    fn approve_run(
+        &self,
+        question: &Question,
+        _redactor: &crate::redact::Redactor,
+    ) -> ApprovalResult {
+        self.approve(question)
     }
 
     /// A question without Touch ID. Gives nothing away, only takes something in.
-    fn ask(&self, title: &str, message: &str, yes: &str, no: Option<&str>) -> bool;
+    fn ask(&self, title: &str, message: &str, yes: &str, no: &str) -> bool;
+
+    /// Shows this note until there is another one or none, unless the user closes it.
+    /// Says whether they want to go there.
+    fn note(&self, note: Option<Note>) -> bool;
 }
 
-struct LocalApproval(Mutex<()>);
+/// Something that waits for the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub title: String,
+    pub text: String,
+    /// Where it leads to. Without it, the note goes away by itself.
+    pub button: Option<&'static str>,
+}
+
+struct LocalApproval {
+    prompt: Mutex<()>,
+    note: Mutex<Option<(Note, Option<Window>, Instant)>>,
+}
+
+const LONGEST: usize = 4000;
+const NOTE_TIME: Duration = Duration::from_secs(12);
+const USE_PASSWORD: &str = "Use your password";
+/// Codes of LocalAuthentication for: too often wrong, no sensor, no finger, locked.
+const NO_MORE_TOUCH: [isize; 4] = [-1, -6, -7, -8];
 
 impl Approver for LocalApproval {
-    fn ask(&self, title: &str, message: &str, yes: &str, no: Option<&str>) -> bool {
-        // The default button answers 0.
-        alert(QUESTION_TIMEOUT, NOTE, title, message, yes, no) == Some(0)
+    fn ask(&self, title: &str, message: &str, yes: &str, no: &str) -> bool {
+        let Some(window) = Window::open(Content {
+            title: title.into(),
+            text: message.into(),
+            buttons: vec![no.into(), yes.into()],
+            primary: true,
+            corner: true,
+            ..Content::default()
+        }) else {
+            return false;
+        };
+        let deadline = Instant::now() + QUESTION_TIMEOUT;
+        while Instant::now() < deadline {
+            match window.next(Duration::from_secs(1)) {
+                Some(Event::Button(at)) => return at == 1,
+                Some(Event::Closed) => return false,
+                _ => (),
+            }
+        }
+        false
     }
 
-    fn approve(&self, reason: &str) -> ApprovalResult {
-        let _prompt = self.0.lock().unwrap();
-        let count = reason.chars().count();
-        if count > 4000 {
+    fn note(&self, note: Option<Note>) -> bool {
+        let mut shown = self.note.lock().unwrap();
+        if shown.as_ref().map(|(shown, ..)| shown) != note.as_ref() {
+            *shown = note.map(|note| {
+                let window = Window::open(Content {
+                    title: note.title.clone(),
+                    text: note.text.clone(),
+                    buttons: note.button.iter().map(|title| (*title).into()).collect(),
+                    primary: true,
+                    corner: true,
+                    ..Content::default()
+                });
+                (note, window, Instant::now())
+            });
+        }
+        let Some((note, window, since)) = &mut *shown else {
+            return false;
+        };
+        let mut clicked = false;
+        while let Some(event) = window.as_ref().and_then(|it| it.next(Duration::ZERO)) {
+            clicked |= matches!(event, Event::Button(_));
+            if clicked || event == Event::Closed {
+                *window = None;
+            }
+        }
+        if note.button.is_none() && since.elapsed() > NOTE_TIME {
+            *window = None;
+        }
+        clicked
+    }
+
+    fn approve(&self, question: &Question) -> ApprovalResult {
+        let _prompt = self.prompt.lock().unwrap();
+        if question.reason.chars().count() > LONGEST {
             return ApprovalResult::Denied;
         }
-        let localized_reason = if count > 300 {
-            if !show_details(reason) {
-                return ApprovalResult::Denied;
-            }
-            "confirm the approval with the details you just saw"
-        } else {
-            reason
-        };
         let deadline = Instant::now() + TIMEOUT;
-        let mut focus = Focus::default();
-        loop {
-            match prompt(localized_reason, deadline, &mut focus) {
-                Some(true) => return ApprovalResult::Granted,
-                Some(false) => return ApprovalResult::Denied,
-                // Closing the old window hands the focus back to the app behind
-                // it. A new window that opens before that would lose it again.
-                None => thread::sleep(Duration::from_millis(300)),
+        let touch = window::can_touch();
+        let allow = if touch { "Use Password…" } else { "Allow…" };
+        let content = Content {
+            buttons: vec!["Deny".into(), allow.into()],
+            primary: !touch,
+            touch,
+            ..question.content.clone()
+        };
+        let granted = match Window::open(content) {
+            Some(window) => decide(&window, touch, &question.short, deadline),
+            // Only the daemon has windows of its own.
+            None => password(&question.short, deadline),
+        };
+        if granted {
+            ApprovalResult::Granted
+        } else {
+            ApprovalResult::Denied
+        }
+    }
+}
+
+/// Waits for the finger, the password or a no.
+fn decide(window: &Window, mut touch: bool, short: &str, deadline: Instant) -> bool {
+    const RETRIES: u8 = 5;
+    let mut focus = Focus::default();
+    let mut focused = true;
+    let mut opened = Instant::now();
+    let mut failed = 0;
+    if touch {
+        window.listen();
+    }
+    while Instant::now() < deadline {
+        match window.next(Duration::from_millis(100)) {
+            Some(Event::Touch) => return true,
+            Some(Event::Closed | Event::Button(0)) => return false,
+            Some(Event::Button(_)) => {
+                window.deaf("");
+                if password(short, deadline) {
+                    return true;
+                }
+                // Changed their mind about the password, not about the question.
+                if touch {
+                    window.front();
+                    window.listen();
+                }
             }
+            Some(Event::Focus(now)) => {
+                // The sensor belongs to whoever has the keyboard.
+                if now && !focused && touch {
+                    window.listen();
+                }
+                focused = now;
+            }
+            Some(Event::NoTouch(code, attempt)) if touch && window.is_current(attempt) => {
+                failed += 1;
+                if NO_MORE_TOUCH.contains(&code) || failed > RETRIES {
+                    touch = false;
+                    window.deaf(USE_PASSWORD);
+                } else {
+                    thread::sleep(Duration::from_millis(300));
+                    window.listen();
+                }
+            }
+            Some(Event::NoTouch(..)) => (),
+            None => {
+                let quiet = unsafe { CGEventSourceSecondsSinceLastEventType(1, u32::MAX) };
+                if touch && focus.lost(focused, opened.elapsed(), quiet) {
+                    opened = Instant::now();
+                    window.front();
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The window of macOS for the password, which also takes a finger.
+fn password(short: &str, deadline: Instant) -> bool {
+    let mut focus = Focus::default();
+    loop {
+        match prompt(short, deadline, &mut focus) {
+            Some(answer) => return answer,
+            // Closing the old window hands the focus back to the app behind
+            // it. A new window that opens before that would lose it again.
+            None => thread::sleep(Duration::from_millis(300)),
         }
     }
 }
@@ -174,64 +326,21 @@ fn prompt(reason: &str, deadline: Instant, focus: &mut Focus) -> Option<bool> {
 /// The program of macOS that shows the Touch ID window.
 const PROMPT: &str = "coreautha";
 
-/// The name of the program that has the focus.
-fn front_program() -> Option<String> {
+/// The program that has the focus.
+pub fn front_process() -> Option<libc::pid_t> {
     let mut serial = [0_u32; 2];
     let mut pid = 0;
+    let found =
+        unsafe { GetFrontProcess(&mut serial) == 0 && GetProcessPID(&serial, &mut pid) == 0 };
+    found.then_some(pid)
+}
+
+fn front_program() -> Option<String> {
+    let pid = front_process()?;
     let mut name = [0_u8; 64];
-    let length = unsafe {
-        if GetFrontProcess(&mut serial) != 0 || GetProcessPID(&serial, &mut pid) != 0 {
-            return None;
-        }
-        libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32)
-    };
+    let length = unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
     let name = name.get(..usize::try_from(length).ok()?)?;
     Some(String::from_utf8_lossy(name).into_owned()).filter(|name| !name.is_empty())
-}
-
-fn show_details(reason: &str) -> bool {
-    alert(
-        TIMEOUT,
-        CAUTION,
-        "Keyferry approval",
-        reason,
-        "Deny",
-        Some("Continue"),
-    ) == Some(1)
-}
-
-/// Which button was clicked: 0 for the default one, 1 for the other.
-fn alert(
-    timeout: Duration,
-    level: CFOptionFlags,
-    title: &str,
-    message: &str,
-    default: &str,
-    other: Option<&str>,
-) -> Option<CFOptionFlags> {
-    let title = CFString::new(title);
-    let message = CFString::new(message);
-    let default = CFString::new(default);
-    let other = other.map(CFString::new);
-    let mut response = 0;
-    let status = unsafe {
-        CFUserNotificationDisplayAlert(
-            timeout.as_secs_f64(),
-            level,
-            ptr::null(),
-            ptr::null(),
-            ptr::null(),
-            title.as_concrete_TypeRef(),
-            message.as_concrete_TypeRef(),
-            default.as_concrete_TypeRef(),
-            other
-                .as_ref()
-                .map_or(ptr::null(), TCFType::as_concrete_TypeRef),
-            ptr::null(),
-            &mut response,
-        )
-    };
-    (status == 0).then_some(response)
 }
 
 pub fn make_approver(_paths: &crate::paths::Paths) -> anyhow::Result<Box<dyn Approver>> {
@@ -248,7 +357,10 @@ pub fn make_approver(_paths: &crate::paths::Paths) -> anyhow::Result<Box<dyn App
             log: Mutex::new(_paths.base.join("test-approvals.log")),
         }));
     }
-    Ok(Box::new(LocalApproval(Mutex::new(()))))
+    Ok(Box::new(LocalApproval {
+        prompt: Mutex::new(()),
+        note: Mutex::new(None),
+    }))
 }
 
 #[cfg(feature = "testing")]
@@ -259,39 +371,145 @@ struct TestApproval {
 }
 
 #[cfg(feature = "testing")]
-impl Approver for TestApproval {
-    fn ask(&self, title: &str, message: &str, _yes: &str, _no: Option<&str>) -> bool {
-        self.approve(&format!("{title} {message}")) == ApprovalResult::Granted
+impl TestApproval {
+    fn log(&self, name: &str, line: &str) -> std::io::Result<()> {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let path = self.log.lock().unwrap().with_file_name(name);
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        writeln!(file, "{line}")
     }
 
-    fn approve_run(&self, reason: &str, redactor: &crate::redact::Redactor) -> ApprovalResult {
-        let result = self.approve(&redactor.text(reason));
-        if reason.chars().count() > 4000 {
+    fn answer(&self, reason: &str) -> ApprovalResult {
+        let logged = self.log("test-approvals.log", reason);
+        if self.slow {
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+        if self.allow && logged.is_ok() && reason.chars().count() <= LONGEST {
+            ApprovalResult::Granted
+        } else {
+            ApprovalResult::Denied
+        }
+    }
+}
+
+#[cfg(feature = "testing")]
+impl Approver for TestApproval {
+    fn ask(&self, title: &str, message: &str, _yes: &str, _no: &str) -> bool {
+        self.answer(&format!("{title} {message}")) == ApprovalResult::Granted
+    }
+
+    fn note(&self, note: Option<Note>) -> bool {
+        static LAST: Mutex<Option<Note>> = Mutex::new(None);
+        let mut last = LAST.lock().unwrap();
+        if *last != note {
+            let line = note.as_ref().map_or("-".into(), |note| {
+                format!(
+                    "{} | {} | {}",
+                    note.title,
+                    note.text,
+                    note.button.unwrap_or("-")
+                )
+            });
+            let _ = self.log("test-notes.log", &line);
+            *last = note;
+        }
+        // A test clicks by putting this file there.
+        let click = self.log.lock().unwrap().with_file_name("test-note-click");
+        std::fs::remove_file(click).is_ok()
+    }
+
+    fn approve_run(
+        &self,
+        question: &Question,
+        redactor: &crate::redact::Redactor,
+    ) -> ApprovalResult {
+        let result = self.answer(&redactor.text(&question.reason));
+        if question.reason.chars().count() > LONGEST {
             ApprovalResult::Denied
         } else {
             result
         }
     }
 
-    fn approve(&self, reason: &str) -> ApprovalResult {
-        use std::{io::Write, os::unix::fs::OpenOptionsExt};
-        let path = self.log.lock().unwrap();
-        let logged = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&*path)
-            .and_then(|mut file| writeln!(file, "{reason}"));
-        if self.slow {
-            std::thread::sleep(Duration::from_millis(1500));
-        }
-        if self.allow && logged.is_ok() && reason.chars().count() <= 4000 {
-            ApprovalResult::Granted
-        } else {
-            ApprovalResult::Denied
-        }
+    fn approve(&self, question: &Question) -> ApprovalResult {
+        self.answer(&question.reason)
     }
+}
+
+/// Shows the windows for a look at them, without a daemon and without any secret.
+#[cfg(feature = "testing")]
+pub fn preview(kind: &str) -> ! {
+    let item = |name: &str, detail: &str, badge: Option<(String, bool)>| Item {
+        name: name.into(),
+        detail: detail.into(),
+        badge,
+    };
+    let command = match kind {
+        "long" => "/bin/sh -c 'curl --silent --header \"Authorization: Bearer $TOKEN\" https://api.example.com/v1/projects | jq .' ".repeat(12),
+        _ => "wrangler secret put SHOP_TOKEN --env production".into(),
+    };
+    let run = Content {
+        title: "Let wrangler use these 2 keys?".into(),
+        text: "Your agent wants to run a command. It does not see the values.".into(),
+        items: vec![
+            item("shop-cloudflare", "As CLOUDFLARE_API_TOKEN", Some(("Production".into(), true))),
+            item("shop-signing-key", "As a file, its path in SIGNING_KEY", Some(("Test".into(), false))),
+        ],
+        command: Some(command),
+        place: vec!["Program: /opt/homebrew/bin/wrangler".into(), "Folder: /Users/you/Code/shop".into()],
+        note: "From now on without asking, but only exactly this command in this folder. You can take that back in the Keyferry app.".into(),
+        ..Content::default()
+    };
+    let kind = kind.to_owned();
+    window::beside(move || {
+        let local = LocalApproval {
+            prompt: Mutex::new(()),
+            note: Mutex::new(None),
+        };
+        let answer = match kind.as_str() {
+            "note" => {
+                let note = Note {
+                    title: "Please sign in to dash.example.com".into(),
+                    text: "Your agent needs “shop-key”. Keyferry goes on by itself afterwards.".into(),
+                    button: Some("Show Page"),
+                };
+                let end = Instant::now() + Duration::from_secs(20);
+                loop {
+                    let clicked = local.note(Some(note.clone()));
+                    if clicked || Instant::now() > end {
+                        break clicked;
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+            "ask" => local.ask(
+                "Save the key you just copied?",
+                "Your agent asked for it as “shop-key”. You copied 40 characters. Keyferry puts them in the vault and empties the clipboard.",
+                "Save",
+                "Not This",
+            ),
+            "copy" => {
+                let question = Question::new("Copy this key?", "Keyferry empties the clipboard after 30 seconds.", "copy the secret shop-key to the clipboard")
+                    .about(item("shop-key", "", Some(("Production".into(), true))));
+                local.approve(&question) == ApprovalResult::Granted
+            }
+            _ => {
+                let question = Question {
+                    reason: "test".into(),
+                    short: "let wrangler use 2 secrets".into(),
+                    content: run,
+                };
+                local.approve(&question) == ApprovalResult::Granted
+            }
+        };
+        say!("{answer}");
+        std::process::exit(0);
+    })
 }
 
 fn visibly_escaped(character: char) -> bool {

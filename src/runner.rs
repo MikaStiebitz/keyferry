@@ -26,13 +26,14 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
 use crate::{
-    approval::quote,
+    approval::{Question, quote},
     memory::MemoryDrive,
     paths::{Paths, user},
     process::{self, Child, Spawn, c_string, environment},
     protocol::{RunOutput, RunRequest},
     redact::{Captured, Redactor},
-    vault::{Approval, Secret, Vault},
+    vault::{Approval, Environment, Secret, Vault},
+    window::{Content, Item},
 };
 
 const DEFAULT_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
@@ -173,7 +174,7 @@ impl Prepared {
         }
     }
 
-    pub fn reason(&self, selected: &Selection, approval: &Approval) -> String {
+    pub fn question(&self, selected: &Selection, approval: &Approval) -> Question {
         let bindings = selected
             .iter()
             .map(|(variable, secret)| {
@@ -187,24 +188,70 @@ impl Prepared {
             .collect::<Vec<_>>()
             .join(", ");
         let program = quote(&self.program.to_string_lossy());
+        let folder = quote(&approval.cwd);
+        let command = approval.argv.join(" ");
+        let kept = self.request.store.as_ref().map(|store| {
+            let names = store.secrets.keys().map(|name| format!("“{name}”"));
+            names.collect::<Vec<_>>().join(", ")
+        });
         let mut effect = match selected.len() {
             0 => String::new(),
             1 => format!("use the secret {bindings}"),
             _ => format!("use the secrets {bindings}"),
         };
-        if let Some(store) = &self.request.store {
-            let names = store.secrets.keys().map(|name| format!("“{name}”"));
-            let names = names.collect::<Vec<_>>().join(", ");
+        if let Some(names) = &kept {
             let and = if effect.is_empty() { "" } else { " and " };
             effect += &format!("{and}save its output as {names}, only this time");
         } else {
             effect += " from now on";
         }
-        format!(
-            "let this command {effect}: {}  –  Program: {program}  –  Folder: {}",
-            approval.argv.join(" "),
-            quote(&approval.cwd)
-        )
+
+        let tool = self.program.file_name().unwrap_or_default();
+        let tool = quote(&tool.to_string_lossy());
+        let short = match selected.as_slice() {
+            [] => format!("let {tool} create a new secret"),
+            [(_, secret)] => format!("let {tool} use “{}”", secret.metadata.name),
+            all => format!("let {tool} use {} secrets", all.len()),
+        };
+        let items = selected.iter().map(|(variable, secret)| Item {
+            name: secret.metadata.name.clone(),
+            detail: if self.is_file(variable) {
+                format!("As a file, its path in {variable}")
+            } else {
+                format!("As {variable}")
+            },
+            badge: secret
+                .metadata
+                .environment
+                .map(|place| (place.label().into(), place == Environment::Production)),
+        });
+        Question {
+            reason: format!(
+                "let this command {effect}: {command}  –  Program: {program}  –  Folder: {folder}"
+            ),
+            short,
+            content: Content {
+                title: match selected.len() {
+                    0 => format!("Let {tool} create a secret?"),
+                    1 => format!("Let {tool} use this key?"),
+                    count => format!("Let {tool} use these {count} keys?"),
+                },
+                text: format!(
+                    "Your agent wants to run a command. It does not see the {}.",
+                    if selected.len() > 1 { "values" } else { "value" }
+                ),
+                items: items.collect(),
+                command: Some(command),
+                place: vec![format!("Program: {program}"), format!("Folder: {folder}")],
+                note: match kept {
+                    Some(names) => {
+                        format!("Its output is saved as {names}. This applies only once.")
+                    }
+                    None => "From now on without asking, but only exactly this command in this folder. You can take that back in the Keyferry app.".into(),
+                },
+                ..Content::default()
+            },
+        }
     }
 
     pub fn argv_hash(&self) -> String {

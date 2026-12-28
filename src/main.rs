@@ -36,6 +36,7 @@ mod secret;
 mod setup;
 mod vault;
 mod web;
+mod window;
 
 use std::io::{self, IsTerminal, Read, Write};
 
@@ -145,7 +146,12 @@ fn execute() -> Result<()> {
         [caller, ..] if caller.starts_with(native_host::ORIGIN_SCHEME) => {
             return native_host::serve(caller);
         }
-        ["daemon"] => return daemon::serve(paths::Paths::discover()?),
+        ["daemon"] => {
+            let paths = paths::Paths::discover()?;
+            window::beside(move || std::process::exit(i32::from(!succeeded(daemon::serve(paths)))));
+        }
+        #[cfg(feature = "testing")]
+        ["show-window", kind] => approval::preview(kind),
         ["mcp"] => return mcp::serve(),
         ["relay"] => return client::relay(),
         ["app-bridge"] => return app_bridge::serve(),
@@ -188,12 +194,13 @@ fn execute() -> Result<()> {
     Ok(())
 }
 
-fn main() -> std::process::ExitCode {
-    match execute() {
-        Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(error) => {
-            let _ = writeln!(io::stderr().lock(), "Keyferry: {error}");
-            std::process::ExitCode::FAILURE
-        }
+fn succeeded(result: Result<()>) -> bool {
+    if let Err(error) = &result {
+        let _ = writeln!(io::stderr().lock(), "Keyferry: {error}");
     }
+    result.is_ok()
+}
+
+fn main() -> std::process::ExitCode {
+    std::process::ExitCode::from(u8::from(!succeeded(execute())))
 }

@@ -20,6 +20,7 @@
   const UUID = /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/;
   const SHOWN = 4;
   const COUNTDOWN = 3;
+  const NO_KEY = 6000; // The page shows no key, so the file it offers is meant.
   const CHANGED = 10; // More time to look if the request is no longer what the human saw.
   const SETTLE = 400;
   const LOAD_LIMIT = 6000;
@@ -44,6 +45,10 @@
     valueMissing: 'must be filled in', typeMismatch: 'has the wrong format', patternMismatch: 'has the wrong format',
     tooLong: 'is too long', tooShort: 'is too short', rangeUnderflow: 'is too small', rangeOverflow: 'is too large',
   };
+
+  // Titles of pages that want to know who is there, once more or at all.
+  const PROVE = /^(please )?(confirm (access|your (password|identity)|it.?s you)|verify (your identity|it.?s you|that it.?s you)|re-?authenticate|enter (your|the) (password|code|verification code|authentication code)|two-factor authentication required|zugriff bestätigen|identität bestätigen|bestätige deine identität|passwort bestätigen)\b/i;
+  const LOG_IN = /^(please )?(sign|log) ?in\b|^(bitte )?(anmelden|einloggen)\b/i;
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const send = async (message) => {
@@ -83,6 +88,10 @@
     let created = request.created === true; // On this page or the one before.
     let createdAt = Date.now();
     let opened = request.opened === true; // A button was pressed that may show a key right away.
+    let file = request.file === true ? {} : undefined; // The button for a key file was pressed: { window }.
+    let wantsFile = false; // The human clicked "Download key".
+    const fetched = new Set(); // Such buttons that were pressed or refused.
+    let olderFiles = new WeakSet(); // Such buttons that were there before the key.
     let asked; // { window, button } that the key was asked for with, until a last question is answered.
     let counting = false;
     let changes = true; // Since the last report.
@@ -227,6 +236,9 @@
       tried.clear();
       created = next.created;
       opened = next.opened;
+      file = next.file ? {} : undefined;
+      wantsFile = false;
+      fetched.clear();
       asked = undefined;
       progress = Date.now();
       if (!busy) update();
@@ -256,7 +268,10 @@
         void send({ type: 'formed', request_id: request.request_id });
       }
       const found = keys.shaped(document);
+      // Nothing appears before the human has confirmed who they are.
+      if (created && signIn()) createdAt = Date.now();
       if (created || opened) {
+        if (!hold && fileAppears(found)) return;
         if (find(found)) return;
       } else {
         remember(found);
@@ -273,6 +288,7 @@
       found.forEach((key) => old.add(key));
       keys.values(document).forEach(({ value }) => old.add(value));
       Buttons.copies().forEach((button) => copyPresses.set(button, 2));
+      olderFiles = new WeakSet(Buttons.downloads(request.host));
     }
 
     // --- The way to the key ----------------------------------------------------------
@@ -333,6 +349,16 @@
         return true;
       }
       if (signIn()) return false;
+      if (next && Buttons.downloads(request.host).includes(next.button)) {
+        if (form.missingHere || fetched.has(fileMark(next.button))) return false;
+        void download(next.button, next.name);
+        return true;
+      }
+      const offered = fileHere();
+      if (offered && !next && (wantsFile || quiet() > 1200)) {
+        void download(offered);
+        return true;
+      }
       if (turn || (next && !form.here)) {
         // A field that is on this page comes first.
         if (form.missingHere || tried.has(mark(next.button))) return false;
@@ -346,6 +372,61 @@
       if (!Buttons.creates(button)) tried.add(mark(button));
       void press(undefined, button);
       return true;
+    }
+
+    // The page has nothing but a file to give, or says itself that it is the key.
+    function fileHere() {
+      if (created || form.here || creator()) return undefined;
+      const { button, sure } = Buttons.file(request.host) ?? {};
+      return button && (sure || wantsFile) && !fetched.has(fileMark(button)) ? button : undefined;
+    }
+
+    const fileMark = (button) => [Buttons.label(button), location.pathname, Boolean(Buttons.top())].join('|');
+
+    // The key was made and may come as a file. Says whether it was asked for.
+    function fileAppears(found) {
+      const since = Date.now() - createdAt;
+      if (stopped || !loaded || !onHost() || since < HUNT_AFTER || signIn() || found.some((value) => !isOld(value))) return false;
+      const { button, sure } = Buttons.file(request.host, (one) => !olderFiles.has(one)) ?? {};
+      if (!button || fetched.has(fileMark(button))) return false;
+      // After the first click, only a question on top of the page is meant.
+      if (file && (!Buttons.top() || Buttons.top() === file.window)) return false;
+      if (!sure && !file && !remaining().some((name) => Buttons.named([button], name).length) && (opened || since < NO_KEY)) return false;
+      void download(button);
+      return true;
+    }
+
+    async function download(button, name) {
+      busy = true;
+      progress = Date.now();
+      wantsFile = false;
+      const key = fileMark(button);
+      fetched.add(key);
+      if (!created) remember();
+      const window = Buttons.top();
+      const { request_id, revision, url } = request;
+      const { ok, pressed } = await send({
+        type: 'file', request_id, revision, url, key, name, path: location.pathname, load: performance.timeOrigin, seen: seen(),
+      });
+      if (ok && !over && !stopped && revision === request.revision) {
+        if (!button.isConnected) {
+          Dom.refresh(document);
+          button = Buttons.file(request.host)?.button;
+        }
+        if (button) {
+          Object.assign(request, { pressed });
+          created = true;
+          opened = false;
+          createdAt = Date.now();
+          file = { window };
+          shown = undefined;
+          Dom.press(button);
+          await sleep(SETTLE);
+        }
+      }
+      progress = Date.now();
+      busy = false;
+      look();
     }
 
     const mark = (button) => [Buttons.label(button), location.pathname, form.rest.length].join('|');
@@ -455,6 +536,7 @@
       Object.assign(request, { granted: true, changed: false });
       progress = 0;
       await decide({ type: 'granted', revision: request.revision, host: request.host });
+      wantsFile = !creator();
       if (complete(creator())) void createKey(0);
       else update();
     }
@@ -492,9 +574,16 @@
     // --- What the agent learns ----------------------------------------------------
 
     // Not a field that shows the new key as dots.
-    const signIn = () => (created || form.empty || !form.found) &&
+    const signIn = () => ((created || form.empty || !form.found) &&
       Dom.all(document, 'input[type=password],input[autocomplete=one-time-code]').some((field) =>
-        Dom.visible(field) && !field.readOnly && !field.disabled && !copyable(field));
+        Dom.visible(field) && !field.readOnly && !field.disabled && !copyable(field))) || (!form.here && signInTitle());
+
+    // Some pages ask for a passkey or an app and have no field at all.
+    function signInTitle() {
+      const heads = Dom.all(document, 'h1,h2,[role=heading]').filter(Dom.visible).map((node) => node.textContent.trim());
+      if (!heads.some((text) => PROVE.test(text) || LOG_IN.test(text)) && !(heads.length === 0 && LOG_IN.test(document.title.trim()))) return false;
+      return heads.some((text) => PROVE.test(text)) || (!created && !creator());
+    }
     const copyable = (field) => {
       const around = Dom.parent(Dom.parent(field) ?? field);
       return Boolean(around) && Buttons.copies().some((button) => Dom.holds(around, button));
@@ -587,6 +676,8 @@
         look(STEADY);
         return true;
       }
+      // Next to a file there is only its number and the like.
+      if (file) return false;
       if (since < HUNT_AFTER || Date.now() - huntedAt < HUNT_EVERY || idle() < HOLD || signIn()) return false;
       huntedAt = Date.now();
       void hunt(since);
@@ -716,26 +807,36 @@
       const working = auto() && !created && form.rest.length;
       const offered = created || opened ? found.filter((key) => !isOld(key)) : found;
       const lines = [];
-      if (!host) lines.push('Sign in if you have to. Keyferry goes on by itself afterwards.');
-      else if (signIn()) lines.push('Please sign in or enter the code. Keyferry goes on by itself afterwards.');
+      const away = !host || signIn();
+      const offersFile = host && !button && Boolean(nextFile());
+      if (away) lines.push(`Your AI needs “${request.name}”. Sign in or confirm that it is you, and Keyferry goes on by itself.`);
       else if (offered.length) lines.push('Is it one of these? Your AI only gets the name.');
       else if (partly) lines.push(`Still missing: ${wantedLabels().map((label) => `“${label}”`).join(' and ')}. Copy it on this page, or let the page show it: Keyferry saves it, too.`);
+      else if (file) lines.push('If Chrome asks where to save it, just click “Save”. Keyferry takes the file from there into the vault.');
       else if (created) lines.push('Keyferry saves the new key as soon as it appears. If nothing happens, copy the key on this page: that saves it, too.');
       else if (working) lines.push('Keyferry fills in the form. What it cannot answer, your AI is asked.');
       else if (auto()) lines.push('Your AI is told what this page shows, and Keyferry goes on by itself.');
       else if (button) lines.push('Check the form. One click, and Keyferry creates the key and saves it.');
+      else if (offersFile) lines.push('One click, and Keyferry downloads the key and saves it.');
       else lines.push('Create the key, then copy it on this page: that saves it. A key file you download here goes into the vault on its own.');
       const grantable = host && !auto() && !created && !signIn();
       show({
-        title: `Your AI needs a key from ${request.host}`,
+        title: away ? `Please sign in to ${request.host}` : file ? 'Waiting for the key file …' : `Your AI needs a key from ${request.host}`,
         lines,
         fields: host && !created ? form.list : [],
         keys: offered.slice(0, SHOWN).map((key) => [`${key.slice(0, 12)}…`, () => save(key)]),
         buttons: [
-          ...(grantable ? [[button && complete(button) ? 'Create key' : 'Create key for me', () => void grant(), true]] : []),
+          ...(grantable ? [[offersFile ? 'Download key' : button && complete(button) ? 'Create key' : 'Create key for me', () => void grant(), true]] : []),
           ['Save copied key', savePasted], ['Move aside', panel.move], ['Cancel request', cancel],
         ],
       });
+    }
+
+    // A button for a file is what comes next.
+    function nextFile() {
+      if (auto() || created || form.here) return undefined;
+      const next = nextNamed()?.button;
+      return next ? Buttons.downloads(request.host).includes(next) : !creator() && Buttons.file(request.host)?.button;
     }
 
     function savePasted() {

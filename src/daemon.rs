@@ -24,7 +24,7 @@ use url::Url;
 use zeroize::Zeroizing;
 
 use crate::{
-    approval::{ApprovalResult, Approver, make_approver, quote},
+    approval::{ApprovalResult, Approver, Note, Question, front_process, make_approver, quote},
     audit::{Audit, Context, Event},
     browser::{self, Browser, Choice},
     chrome::Chrome,
@@ -35,7 +35,7 @@ use crate::{
     manager,
     memory::{self, MemoryDrive},
     output::{self, Found, StoreOutput},
-    page::PageReport,
+    page::{PageReport, PageState},
     paths::Paths,
     peer::{PeerAuthenticator, is_chrome, parent_pid},
     process,
@@ -48,6 +48,7 @@ use crate::{
     secret::SecretValue,
     vault::{Environment, Secret, SecretMetadata, Vault, now},
     web::{self, WebRequest},
+    window::Item,
 };
 
 const REQUEST_LIFETIME: Duration = Duration::from_secs(15 * 60);
@@ -59,6 +60,11 @@ const PATIENCE: Duration = Duration::from_secs(5 * 60);
 const LONGEST: Duration = Duration::from_secs(60 * 60);
 /// A page asks every few seconds, in the background at least once a minute.
 const PAGE_ALIVE: Duration = Duration::from_secs(90);
+/// On the way to another page, a website may pass one that asks to sign in.
+const SETTLED: Duration = Duration::from_millis(1500);
+/// A page in front asks for the request every three seconds.
+const LOOKED: Duration = Duration::from_secs(5);
+const MESSAGE_TIME: Duration = Duration::from_secs(12);
 const QUEUE_LIMIT: usize = 8;
 const CLOSE_DELAY: Duration = Duration::from_secs(6);
 const CONNECTION_LIMIT: usize = 32;
@@ -101,6 +107,10 @@ struct OpenRequest {
     revision: u32,
     /// When a page last asked about the request.
     seen: Option<Instant>,
+    /// Whether the page was the front one of its window then.
+    visible: bool,
+    /// What the page waits for, and since when.
+    waits: Option<(PageState, Instant)>,
     page: Option<PageReport>,
     /// The agent knows about `page`.
     told: bool,
@@ -404,6 +414,7 @@ struct Daemon {
     clipboard: Mutex<Clipboard>,
     changed: Condvar,
     connections: AtomicUsize,
+    message: Mutex<Option<(Note, Instant)>>,
 }
 
 struct Connection(Arc<Daemon>);
@@ -441,6 +452,7 @@ pub fn serve(paths: Paths) -> Result<()> {
         clipboard: Mutex::new(Clipboard::default()),
         changed: Condvar::new(),
         connections: AtomicUsize::new(0),
+        message: Mutex::new(None),
         paths,
     });
     let socket = &daemon.paths.socket;
@@ -479,6 +491,7 @@ impl Daemon {
                 busy = capture.chrome.running();
                 self.open_next(&mut capture);
                 watching = self.watch_clipboard(&mut capture);
+                watching |= self.call_user(&mut capture);
                 if capture.unclaimed() {
                     let daemon = Arc::clone(self);
                     let _ = thread::Builder::new().spawn(move || daemon.without_extension());
@@ -612,6 +625,10 @@ impl Daemon {
                 browser::open_default(url.as_str())?;
             }
         }
+        self.tell(
+            &format!("Your agent needs a key from {}", url.host_str().unwrap_or("this website")),
+            "Create it on the page that just opened, and copy it there. Keyferry then asks whether to save it.".into(),
+        );
         state.place = Place::ByHand(Watch {
             change,
             asking: false,
@@ -658,7 +675,7 @@ impl Daemon {
                 "Your agent asked for it as {name}. You copied {length} characters. Keyferry puts them in the vault and empties the clipboard. The agent never sees them."
             ),
             "Save",
-            Some("Not This"),
+            "Not This",
         );
         let stored = {
             let mut state = self.capture.lock().unwrap();
@@ -681,25 +698,84 @@ impl Daemon {
             Ok(next) => {
                 clipboard::clear(change);
                 if let Some(label) = next {
-                    self.approver.ask(
+                    self.tell(
                         "The key is saved. One more value",
-                        &format!(
+                        format!(
                             "Your agent also needs “{label}” from this page. Copy it there, too."
                         ),
-                        "OK",
-                        None,
                     );
                 }
             }
             Err(error) => {
-                self.approver.ask(
+                self.tell(
                     "The key was not saved",
-                    &format!("{error}. Copy it again to try once more."),
-                    "OK",
-                    None,
+                    format!("{error}. Copy it again to try once more."),
                 );
             }
         }
+    }
+
+    /// Something short that needs no answer.
+    fn tell(&self, title: &str, text: String) {
+        self.message.lock().unwrap().replace((
+            Note {
+                title: title.into(),
+                text,
+                button: None,
+            },
+            Instant::now(),
+        ));
+    }
+
+    /// What waits for the user while they look at something else. Says how soon to look
+    /// again.
+    fn call_user(&self, state: &mut CaptureState) -> bool {
+        let note = {
+            let mut message = self.message.lock().unwrap();
+            if message
+                .as_ref()
+                .is_some_and(|(_, since)| since.elapsed() > MESSAGE_TIME)
+            {
+                *message = None;
+            }
+            message.as_ref().map(|(note, _)| note.clone())
+        };
+        let note = note.or_else(|| self.needed(state));
+        let shown = note.is_some();
+        let clicked = self.approver.note(note);
+        if clicked && state.open.is_some() {
+            // Brings the page to the front, or opens it again.
+            self.show_again(state);
+        }
+        shown
+    }
+
+    fn needed(&self, state: &mut CaptureState) -> Option<Note> {
+        let chrome = match &state.place {
+            Place::OwnChrome => state.chrome.live_pid().ok().flatten()?,
+            Place::Chrome(tab) => tab.chrome?,
+            Place::ByHand(_) => return None,
+        };
+        let open = state.open.as_ref()?;
+        let (page, since) = open.waits.as_ref()?;
+        if since.elapsed() < SETTLED {
+            return None;
+        }
+        // Who has the page in front sees it.
+        let looks = open.visible
+            && open.seen.is_some_and(|at| at.elapsed() < LOOKED)
+            && front_process() == Some(chrome);
+        if looks {
+            return None;
+        }
+        let host = open.url.host_str().unwrap_or("the website");
+        let host = host.strip_prefix("www.").unwrap_or(host);
+        page.note(open.wanted.name(), host)
+            .map(|(title, text)| Note {
+                title,
+                text,
+                button: Some("Show Page"),
+            })
     }
 
     fn describe_request(&self) -> Result<Vec<u8>> {
@@ -872,6 +948,8 @@ impl Daemon {
             expires_at: OffsetDateTime::now_utc(),
             revision: 0,
             seen: None,
+            visible: false,
+            waits: None,
             page: None,
             told: false,
             alone: false,
@@ -1047,9 +1125,13 @@ impl Daemon {
     fn set_full_auto(&self, on: bool) -> Result<Vec<u8>> {
         if on && !self.full_auto() {
             let _gate = self.approval_gate.lock().unwrap();
-            let reason = "turn on full auto. Keyferry then creates and saves the keys your agents request, without asking you";
+            let question = Question::new(
+                "Turn on full auto?",
+                "Keyferry then creates and saves the keys your agents request, without asking you.",
+                "turn on full auto. Keyferry then creates and saves the keys your agents request, without asking you",
+            );
             ensure!(
-                self.approver.approve(reason) == ApprovalResult::Granted,
+                self.approver.approve(&question) == ApprovalResult::Granted,
                 "Approval denied"
             );
         }
@@ -1082,11 +1164,10 @@ impl Daemon {
         let mut state = self.capture.lock().unwrap();
         self.refresh(&mut state)?;
         self.check_capture_peer(&mut state, stream, pid)?;
-        if let Some(open) = &mut state.open
-            && matches!(open.wanted, Wanted::Web(_))
-        {
+        if let Some(open) = &mut state.open {
             open.seen = Some(Instant::now());
-            if visible && open.opened.elapsed() < LONGEST {
+            open.visible = visible;
+            if visible && open.opened.elapsed() < LONGEST && matches!(open.wanted, Wanted::Web(_)) {
                 open.renew(PATIENCE);
             }
         }
@@ -1132,11 +1213,23 @@ impl Daemon {
         let mut state = self.capture.lock().unwrap();
         self.refresh(&mut state)?;
         self.check_capture_peer(&mut state, stream, pid)?;
-        if let Some(open) = state.open.as_mut().filter(|open| open.id == id)
-            && let Wanted::Web(web) = &open.wanted
-        {
-            page.clean(origin, web.is_own(origin));
-            if open.page.as_ref() != Some(&page) {
+        if let Some(open) = state.open.as_mut().filter(|open| open.id == id) {
+            let own = match &open.wanted {
+                Wanted::Web(web) => web.is_own(origin),
+                Wanted::Github { .. } => open.wanted.concerns(origin),
+            };
+            page.clean(origin, own);
+            if open
+                .waits
+                .as_ref()
+                .is_none_or(|(state, _)| *state != page.state)
+            {
+                open.waits = Some((page.state, Instant::now()));
+            }
+            // What to do on GitHub's own form, the agent knows from the start.
+            if matches!(open.wanted, Wanted::Github { .. }) && page.state != PageState::SignIn {
+                open.page = None;
+            } else if open.page.as_ref() != Some(&page) {
                 open.page = Some(page);
                 open.told = false;
                 self.changed.notify_all();
@@ -1201,6 +1294,7 @@ impl Daemon {
         let (stored, more) = self.store_for(open, taken)?;
         if more {
             open.page = None;
+            open.waits = None;
             open.told = false;
             open.renew(REQUEST_LIFETIME);
             self.changed.notify_all();
@@ -1360,7 +1454,7 @@ impl Daemon {
             !process::hung_up(stream.as_raw_fd()),
             "The request has ended"
         );
-        let (stored, mut approval, reason, names, audit_program, approval_redactor) = {
+        let (stored, mut approval, question, names, audit_program, approval_redactor) = {
             let vault = self.vault.lock().unwrap();
             let selected = prepared.select(&vault)?;
             let approval = prepared.approval(&selected);
@@ -1377,8 +1471,8 @@ impl Daemon {
                 .collect::<Vec<_>>();
             let redactor = Redactor::new(vault.secrets())?;
             let program = redactor.text(&prepared.program.to_string_lossy());
-            let reason = needs_prompt.then(|| prepared.reason(&selected, &approval));
-            (selected, approval, reason, names, program, redactor)
+            let question = needs_prompt.then(|| prepared.question(&selected, &approval));
+            (selected, approval, question, names, program, redactor)
         };
         let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
         let argv_sha256 = prepared.argv_hash();
@@ -1393,9 +1487,9 @@ impl Daemon {
                 },
             )
         };
-        let needs_prompt = reason.is_some();
-        if let Some(reason) = reason
-            && self.approver.approve_run(&reason, &approval_redactor) != ApprovalResult::Granted
+        let needs_prompt = question.is_some();
+        if let Some(question) = question
+            && self.approver.approve_run(&question, &approval_redactor) != ApprovalResult::Granted
         {
             audit(Event::ApprovalDenied, None)?;
             return Err(anyhow!("Approval denied"));
@@ -1612,10 +1706,19 @@ impl Daemon {
             .ok_or_else(|| anyhow!("Unknown secret “{name}”"))
     }
 
-    fn confirm(&self, name: &str, action: &str) -> Result<()> {
-        let reason = action.replace("{}", &quote(name));
+    fn confirm(&self, name: &str, title: &str, note: &str, action: &str) -> Result<()> {
+        let question = Question::new(title, note, &action.replace("{}", &quote(name)));
+        let badge = self.find(name).ok().and_then(|secret| {
+            let place = secret.metadata.environment?;
+            Some((place.label().into(), place == Environment::Production))
+        });
+        let question = question.about(Item {
+            name: name.into(),
+            detail: String::new(),
+            badge,
+        });
         let _gate = self.approval_gate.lock().unwrap();
-        if self.approver.approve(&reason) != ApprovalResult::Granted {
+        if self.approver.approve(&question) != ApprovalResult::Granted {
             self.audit.named(Event::ApprovalDenied, name)?;
             return Err(anyhow!("Approval denied"));
         }
@@ -1726,7 +1829,12 @@ impl Daemon {
         metadata.expires_at = expires_at;
         metadata.provider = provider.into();
         metadata.source = source;
-        self.confirm(name, "replace the secret {} with a new value")?;
+        self.confirm(
+            name,
+            "Replace this key?",
+            "The old value is gone for good.",
+            "replace the secret {} with a new value",
+        )?;
         self.vault
             .lock()
             .unwrap()
@@ -1766,7 +1874,12 @@ impl Daemon {
             Some(date) => format!("let the secret {{}} expire on {date}"),
             None => "let the secret {} never expire".into(),
         };
-        self.confirm(name, &action)?;
+        let title = match &expires_on {
+            Some(date) => format!("Let this key expire on {date}?"),
+            None => "Let this key never expire?".into(),
+        };
+        let note = "After that day, no command can use it any more.";
+        self.confirm(name, &title, note, &action)?;
         let mut metadata = found.metadata.clone();
         metadata.expires_at = expires_at;
         let value = SecretValue::new(Zeroizing::new(found.value.expose().to_owned()));
@@ -1804,7 +1917,16 @@ impl Daemon {
 
     fn copy(&self, name: &str) -> Result<Vec<u8>> {
         let id = self.find(name)?.metadata.id.clone();
-        self.confirm(name, "copy the secret {} to the clipboard")?;
+        let note = format!(
+            "Keyferry empties the clipboard after {} seconds.",
+            clipboard::LIFETIME.as_secs()
+        );
+        self.confirm(
+            name,
+            "Copy this key?",
+            &note,
+            "copy the secret {} to the clipboard",
+        )?;
         let secret = self.find(name)?;
         ensure!(secret.metadata.id == id, "The secret has changed");
         let secret = self.live(&secret)?;
@@ -1823,7 +1945,12 @@ impl Daemon {
 
     fn remove(&self, name: &str) -> Result<Vec<u8>> {
         let id = self.find(name)?.metadata.id.clone();
-        self.confirm(name, "remove the secret {} from the vault")?;
+        self.confirm(
+            name,
+            "Remove this key?",
+            "Its value is gone for good. At the service, the key stays valid.",
+            "remove the secret {} from the vault",
+        )?;
         self.vault.lock().unwrap().remove(&id)?;
         self.audit.log_named(Event::Removed, name);
         Ok(ok_response())

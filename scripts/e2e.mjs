@@ -93,6 +93,16 @@ const pages = {
 };
 
 pages.offline = pages.refused;
+// GitHub wants to know once more who is there, in place of the form.
+pages.proof = {
+  form: `<!doctype html><title>Confirm access</title><h1>Confirm access</h1><button>Use passkey</button><script>${PAGE_SCRIPT}
+    until(async () => (await fetch('/go')).status === 200).then(async () => {
+      document.body.innerHTML = '<h1>New fine-grained token</h1><form method="post" action="/settings/personal-access-tokens"><button id="go">Generate token</button></form>';
+      await until(async () => (await fetch('/click')).status === 200);
+      document.getElementById('go').click();
+    });</script>`,
+  created: pages.load.created,
+};
 
 // Any other service. The key itself is only on the page after "Create".
 const SHOP = 'dash.example.com';
@@ -223,12 +233,13 @@ async function fakeGithub(kind, tls) {
     else if (pathname === '/key') json(state.key);
     else if (pathname === '/ready') { state.ready = true; res.end(); }
     else if (pathname === '/pasted') { state.pasted = req.url.endsWith('true'); res.end(); }
-    else if (pathname === '/download') res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename="${state.file.name}"` }).end(state.file.data);
+    else if (pathname === '/download') { state.downloads = (state.downloads ?? 0) + 1; res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename="${state.file.name}"` }).end(state.file.data); }
     else if (pathname === '/settings/personal-access-tokens/new') { state.urls.push(req.url); html(pages[kind].form); }
     else if (pathname === '/settings/personal-access-tokens' && req.method === 'POST') html(pages[kind].created(mint()));
     else if (pathname === '/mint') res.end(mint());
     else if (pathname === '/stored') res.writeHead(state.stored ? 200 : 202).end();
     else if (pathname === '/go') res.writeHead(state.go ? 200 : 202).end();
+    else if (pathname === '/click') res.writeHead(state.click ? 200 : 202).end();
     else if (pathname === '/report') {
       const { step, html: dom, values } = JSON.parse(Buffer.concat(chunks));
       state.reports[step] = dom + '\n' + values.join('\n');
@@ -917,6 +928,82 @@ scenarios.signin = async (stack) => {
   await page.click('#in');
   check(kind, 'key stored', await ended(stack, id) === 'stored' && await digest(stack, 'home-key') === sha256(value));
   check(kind, 'nothing pressed on the way', stack.state.forms === 1 && stack.state.form.name === 'shop' && stack.state.visits.includes('/home'));
+  page.close();
+};
+
+const notesOf = (stack) => { try { return fs.readFileSync(path.join(stack.base, 'test-notes.log'), 'utf8'); } catch { return ''; } };
+const pemFile = () => `-----BEGIN ${'PRIVATE'} KEY-----\n${alnum(64)}\n${alnum(64)}\n-----END ${'PRIVATE'} KEY-----\n`;
+
+scenarios.proof = async (stack) => {
+  const kind = 'proof';
+  const { request_id: id } = await request(stack, 'proof-token');
+  const { request: open } = await until('the agent hears about it', async () => {
+    const reply = await waitFor(stack, id);
+    return reply.request.page?.state === 'sign_in' && reply;
+  });
+  check(kind, 'the agent learns that the user has to sign in', open.next_step.includes('sign in'));
+  await until('a note for the user', () => notesOf(stack).includes('Please sign in to github.com | Your agent needs “proof-token”.'));
+  stack.state.go = true;
+  // Keyferry's own window is in the background here, so the next click has its note, too.
+  await until('a note for the click', () => notesOf(stack).includes('One click for “proof-token”'));
+  stack.state.click = true;
+  check(kind, 'token stored', await ended(stack, id) === 'stored');
+  stack.state.stored = true;
+  await until('no note any more', () => notesOf(stack).trim().endsWith('\n-'));
+};
+
+// The key comes as a file, after a button that nobody mentioned.
+scenarios.download = async (stack) => {
+  const kind = 'download';
+  const { bridge, downloads } = await everydayChrome(stack);
+  bridge({ type: 'SetFullAuto', on: true });
+  const value = pemFile();
+  stack.state.file = { name: 'AuthKey_ABC123DEF4.p8', data: value };
+  const { request_id: id } = await stack.tool('request_secret', {
+    name: 'push-key', url: `https://${SHOP}/authkeys/add`, fill: { 'Key Name': 'shop', 'Push notifications': 'yes' },
+  });
+  check(kind, 'key stored', await ended(stack, id) === 'stored' && await digest(stack, 'push-key') === sha256(value));
+  const { form, downloads: count } = stack.state;
+  check(kind, `one key, downloaded once ${JSON.stringify(form)}`, form.name === 'shop' && form.push && form.clicks === 1 && stack.state.forms === 1 && count === 1);
+  await until('file deleted', () => fs.readdirSync(downloads).length === 0);
+  const { secrets } = await stack.tool('list_secrets', {});
+  check(kind, 'its number is kept', secrets[0].note === 'Key ID: ABC123DEF4');
+};
+
+// The agent did everything but the last click, and the user has not turned on full auto.
+scenarios.downloadclick = async (stack) => {
+  const kind = 'downloadclick';
+  const { pages } = await everydayChrome(stack);
+  const value = pemFile();
+  stack.state.file = { name: 'AuthKey_ABC123DEF4.p8', data: value };
+  const { request_id: id } = await stack.tool('request_secret', { name: 'push-key', url: `https://${SHOP}/authkeys/review/ABC123DEF4`, press: ['Download'] });
+  const { targetId } = await tabOf(pages, '/authkeys/review');
+  await until('the agent hears about it', async () => (await waitFor(stack, id)).request.page?.state === 'ready');
+  check(kind, 'nothing without the click', stack.state.downloads === undefined);
+  const page = await attach(stack, targetId);
+  await page.front();
+  await page.press('Download key');
+  check(kind, 'key stored', await ended(stack, id) === 'stored' && await digest(stack, 'push-key') === sha256(value) && stack.state.downloads === 1);
+  page.close();
+};
+
+// The website asks once more who is there, without a field for a password.
+scenarios.confirm = async (stack) => {
+  const kind = 'confirm';
+  const { bridge, pages } = await everydayChrome(stack);
+  bridge({ type: 'SetFullAuto', on: true });
+  const value = `sk_${'test'}_${alnum(40)}`;
+  stack.state.tokens.push(value);
+  stack.state.key = { show: value };
+  const { request_id: id } = await stack.tool('request_secret', { name: 'app-key', url: `https://${SHOP}/apps/secret`, fill: { Name: 'shop' } });
+  const { targetId } = await tabOf(pages, '/apps/secret');
+  await until('the agent hears about it', async () => (await waitFor(stack, id)).request.page?.state === 'sign_in');
+  await until('a note for the user', () => notesOf(stack).includes(`Please sign in to ${SHOP} | Your agent needs “app-key”.`));
+  const page = await attach(stack, targetId);
+  await page.front();
+  await page.click('#in');
+  check(kind, 'key stored', await ended(stack, id) === 'stored' && await digest(stack, 'app-key') === sha256(value) && stack.state.forms === 1);
+  await until('the note is gone', () => notesOf(stack).trim().endsWith('\n-'));
   page.close();
 };
 

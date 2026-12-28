@@ -4,6 +4,7 @@
 use std::{collections::BTreeMap, fs, path::Path, sync::LazyLock};
 
 use anyhow::{Result, anyhow, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use regex::Regex;
 use serde::Deserialize;
 use url::Url;
@@ -179,11 +180,15 @@ impl WebRequest {
             .as_ref()
             .and(self.issuer.as_ref())
             .map(|id| format!("Issuer ID: {id}"));
+        let certificate = file
+            .filter(|file| is_certificate(file))
+            .map(|file| format!("File: {file}, in Base64 unless it begins with -----BEGIN"));
         let parts: Vec<_> = Some(self.description.clone())
             .filter(|text| !text.is_empty())
             .into_iter()
             .chain(key)
             .chain(issuer)
+            .chain(certificate)
             .collect();
         (!parts.is_empty()).then(|| parts.join(" · "))
     }
@@ -221,8 +226,32 @@ pub fn key_file(path: &Path) -> Option<SecretValue> {
         return None;
     }
     let bytes = Zeroizing::new(fs::read(path).ok()?);
-    let text = std::str::from_utf8(&bytes).ok()?;
-    is_key_file(text).then(|| SecretValue::new(Zeroizing::new(text.to_owned())))
+    let certificate = is_certificate(&path.to_string_lossy());
+    let value = match std::str::from_utf8(&bytes) {
+        Ok(text) if is_key_file(text) || certificate && text.contains("-----BEGIN ") => {
+            text.to_owned()
+        }
+        _ if certificate && !bytes.is_empty() => STANDARD.encode(&bytes),
+        _ => return None,
+    };
+    (value.len() <= VALUE_MAX).then(|| SecretValue::new(Zeroizing::new(value)))
+}
+
+/// Certificates, profiles and key stores, by the name of the file. Most are no text.
+fn is_certificate(name: &str) -> bool {
+    const KINDS: [&str; 9] = [
+        "p12",
+        "pfx",
+        "cer",
+        "crt",
+        "der",
+        "jks",
+        "keystore",
+        "mobileprovision",
+        "provisionprofile",
+    ];
+    name.rsplit_once('.')
+        .is_some_and(|(_, kind)| KINDS.contains(&kind.to_ascii_lowercase().as_str()))
 }
 
 #[cfg(test)]
@@ -247,6 +276,26 @@ mod tests {
 
     fn request(url: &str) -> WebRequest {
         serde_json::from_value(serde_json::json!({"name": "key-1", "url": url})).unwrap()
+    }
+
+    #[test]
+    fn takes_certificates_but_no_other_downloads() {
+        let folder = std::env::temp_dir().join(format!("keyferry-files-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let take = |name: &str, content: &[u8]| {
+            let path = folder.join(name);
+            fs::write(&path, content).unwrap();
+            key_file(&path).map(|value| value.expose().to_owned())
+        };
+        assert_eq!(take("push.CER", b"\x30\x82\xff").as_deref(), Some("MIL/"));
+        let pem = "-----BEGIN CERTIFICATE-----\nabc";
+        assert_eq!(take("push.crt", pem.as_bytes()).as_deref(), Some(pem));
+        assert_eq!(take("photo.png", b"\x30\x82\xff"), None);
+        assert_eq!(take("notes.txt", b"hello"), None);
+        assert_eq!(take("large.p12", &[255; VALUE_MAX]), None);
+        fs::remove_dir_all(folder).unwrap();
+        let note = request("https://example.com/").note(Some("push.cer"));
+        assert!(note.unwrap().starts_with("File: push.cer"));
     }
 
     #[test]

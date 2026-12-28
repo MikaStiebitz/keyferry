@@ -37,29 +37,28 @@ globalThis.keyferryPanel ??= (() => {
       sheet.replaceSync(`
         :host { all: initial; position: fixed; top: 76px; right: 16px; z-index: 2147483647; }
         section {
-          box-sizing: border-box; width: 280px; padding: 16px; border-radius: 10px;
+          box-sizing: border-box; width: 300px; padding: 18px; border-radius: 18px;
           color-scheme: light dark; font: 14px/1.45 -apple-system, system-ui, sans-serif;
-          color: light-dark(#1f2328, #f0f6fc); background: light-dark(#fff, #151b23);
-          border: 1px solid light-dark(#d1d9e0, #3d444d);
-          box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+          color: light-dark(#1f1f24, #f2f2f5); background: light-dark(#fff, #1e1e20);
+          border: 1px solid light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.12));
+          box-shadow: 0 12px 32px rgb(0 0 0 / 0.22);
         }
         h2 { margin: 0; font-size: 15px; line-height: 1.3; }
-        p { margin: 8px 0 0; overflow-wrap: anywhere; }
+        p { margin: 6px 0 0; overflow-wrap: anywhere; color: light-dark(#5c5c66, #a9a9b3); }
         button {
-          margin: 12px 8px 0 0; padding: 6px 12px; font: inherit; color: inherit;
-          background: light-dark(#f6f8fa, #212830); cursor: pointer;
-          border: 1px solid light-dark(#d1d9e0, #3d444d); border-radius: 6px;
+          margin: 12px 8px 0 0; padding: 6px 14px; font: inherit; color: inherit;
+          background: light-dark(#ededf0, #343438); cursor: pointer; border: 0; border-radius: 99px;
         }
         div { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
         div button { margin: 0; }
         code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px ui-monospace, monospace; }
-        .primary { color: #fff; background: light-dark(#1f6feb, #1f6feb); border-color: transparent; font-weight: 600; }
+        .primary { color: #fff; background: #5b3df0; font-weight: 600; }
         ul { margin: 10px 0 0; padding: 0; list-style: none; max-height: 132px; overflow: auto; font-size: 13px; }
         li { display: flex; gap: 8px; align-items: baseline; padding: 2px 0; }
         li span:first-child { flex: none; width: 1em; text-align: center; color: light-dark(#59636e, #9198a1); }
         li.done span:first-child { color: light-dark(#1a7f37, #3fb950); }
         li span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        button:focus-visible { outline: 2px solid light-dark(#0969da, #4493f8); outline-offset: 2px; }
+        button:focus-visible { outline: 2px solid light-dark(#5b3df0, #a99bff); outline-offset: 2px; }
       `);
       root.adoptedStyleSheets = [sheet];
       box = document.createElement('section');

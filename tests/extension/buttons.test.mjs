@@ -70,3 +70,24 @@ test('copy buttons, also those that are only a picture', async () => {
     <button>Copyright</button><button>Copy template to project</button>`);
   assert.equal(await page.run('return KeyferryButtons.copies().length;'), 3);
 });
+
+test('a file only if it is clear that it is the key', async () => {
+  const file = async (html) => {
+    const page = await open(html);
+    return page.run('const found = KeyferryButtons.file(location.hostname); return found && [KeyferryButtons.label(found.button), found.sure];');
+  };
+  // Like Apple: a link without an address.
+  assert.deepEqual(await file('<h2>Download Your Key</h2><a tabindex=0>Download</a><button>Done</button><a href="/keys">All Keys</a>'), ['Download', true]);
+  assert.deepEqual(await file('<h1>Certificates</h1><button>Download</button>'), ['Download', false]);
+  assert.deepEqual(await file('<h1>Team</h1><button>Download private key</button><button>Download public key</button>'), ['Download private key', true]);
+  assert.equal(await file('<h1>API keys</h1><button>Download</button><button>Download</button>'), undefined);
+  assert.equal(await file('<h1>API keys</h1><button>Download app</button><a href="https://other.example.org/x">Download</a>'), undefined);
+  const page = await open('<h2>Download Your Key</h2><a tabindex=0>Download</a><button>Done</button>');
+  assert.deepEqual(await page.run('return KeyferryButtons.steps(location.hostname).map(KeyferryButtons.label);'), ['Download']);
+});
+
+test('"Register" makes a key, but not a passkey', async () => {
+  assert.equal(await name(await open('<h2>Register a New Key</h2><button>Back</button><button>Register</button>'), 'creator()'), 'Register');
+  assert.equal(await name(await open('<h1>API keys</h1><button>Register security key</button><button>Add passkey</button>'), 'creator()'), undefined);
+  assert.equal(await name(await open('<h1>Join us</h1><button>Register</button>'), 'creator()'), undefined);
+});

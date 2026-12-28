@@ -74,6 +74,39 @@ export const sites = {
   '/login': `${HEAD('Sign in')}<h1>Sign in</h1><label>Password <input type="password" id="p"></label><button id="in">Sign in</button>
     <script>at('in').onclick = () => { sessionStorage.in = 1; location.assign('/home'); };</script>`,
   '/home': `${HEAD('Home')}<h1>Welcome back</h1><button>Create project</button>`,
+  // Like the developer pages of Apple: the key comes as a file, only once, from a link
+  // without an address, and the page shows its number.
+  '/authkeys/add': `${HEAD('Certificates, Identifiers & Profiles')}<h1>Certificates, Identifiers &amp; Profiles</h1><div id="root"></div><a href="/elsewhere">All Keys</a>
+    <script>
+      const state = { name: '', push: false, clicks: 0 };
+      const one = () => {
+        at('root').innerHTML = '<h2>Register a New Key</h2><label>Key Name <input id="n"></label><label><input type="checkbox" id="c"> Push notifications</label><button id="next">Continue</button>';
+        at('next').onclick = () => { state.name = at('n').value; state.push = at('c').checked; soon(two); };
+      };
+      const two = () => {
+        at('root').innerHTML = '<h2>Register a New Key</h2><p>' + state.name + '</p><button id="go">Register</button>';
+        at('go').onclick = async () => { state.clicks += 1; await made(state); location.assign('/authkeys/review/ABC123DEF4'); };
+      };
+      one();
+    </script>`,
+  '/authkeys/review/ABC123DEF4': `${HEAD('Certificates, Identifiers & Profiles')}<h1>Certificates, Identifiers &amp; Profiles</h1>
+    <h2>Download Your Key</h2><p>It cannot be downloaded again.</p><p>Key ID</p><p>ABC123DEF4</p><a id="get" class="button" tabindex="0">Download</a><button>Done</button><a href="/elsewhere">All Keys</a>
+    <script>at('get').onclick = () => {
+      if (at('get').dataset.done) return; at('get').dataset.done = 1;
+      const link = document.createElement('a'); link.href = '/download'; link.download = ''; document.body.append(link); link.click(); link.remove();
+    };</script>`,
+  // Like GitHub: it wants to know once more who is there, at the same address and without
+  // any field.
+  '/apps/secret': `${HEAD('Shop')}<div id="root"></div>
+    <script>
+      const form = () => {
+        at('root').innerHTML = '<h1>API keys</h1><label>Name <input id="n"></label><button id="go">Create key</button><p id="out"></p>';
+        at('go').onclick = async () => { const { show } = await key(); await made({ name: at('n').value }); at('out').textContent = show; };
+      };
+      at('root').innerHTML = '<h1>Confirm access</h1><p>Signed in as someone</p><button id="in">Use passkey</button><button>Use your app</button>';
+      at('in').onclick = () => soon(form);
+    </script>`,
+
   '/elsewhere': `${HEAD('Docs')}<h1>Docs</h1><p>Nothing here.</p>`,
 
   // Like the S3 keys of R2: two values that belong together.

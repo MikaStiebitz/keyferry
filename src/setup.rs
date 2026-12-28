@@ -19,7 +19,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde_json::json;
 
 use crate::{
-    approval::{ApprovalResult, make_approver, quote},
+    approval::{ApprovalResult, Question, make_approver, quote},
     browser::{Browser, Choice},
     chrome, client, keychain,
     native_host::{self, EXTENSION_ID},
@@ -575,8 +575,11 @@ pub fn uninstall(arguments: &[&str]) -> Result<()> {
     let home = Home::new(&paths)?;
     if delete_data {
         ensure!(
-            make_approver(&paths)?.approve("permanently delete the vault with all its secrets")
-                == ApprovalResult::Granted,
+            make_approver(&paths)?.approve(&Question::new(
+                "Delete the vault?",
+                "All its secrets are gone for good.",
+                "permanently delete the vault with all its secrets",
+            )) == ApprovalResult::Granted,
             "Approval denied"
         );
     }
