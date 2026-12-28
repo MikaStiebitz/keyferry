@@ -31,13 +31,24 @@ Then it is your turn: create the key, copy it, paste it into the chat. Stop doin
 
 If a key shows up in the output, the agent reads `[keyferry:stripe-live-shop]` instead. It never reaches the chat.
 
+### Where you are needed
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/windows-dark.png">
+  <img src="assets/windows-light.png" width="100%" alt="On the left the approval window: Let wrangler use these 2 keys? It lists the keys with their environment, the whole command, the program and the folder, and waits for Touch ID. On the right three smaller ones: please sign in to a website, save the key you just copied, and Keyferry's panel on a page with the button Create key.">
+</picture>
+
+- **A new command** shows you which keys it gets, the environment of each and the whole command. Your finger allows it, <kbd>esc</kbd> denies it. After that, the same command in the same folder no longer asks.
+- **A website waits for you,** because you have to sign in, confirm who you are or click once? If you are looking at something else, a small note at the top right tells you, on every desktop. “Show Page” takes you there. It goes away by itself when the page goes on.
+- **On the page itself,** a panel says what Keyferry is doing and what it needs.
+
 ### What runs on its own
 
 | | GitHub | Any other website: Stripe, Cloudflare, Apple … |
 |---|---|---|
 | Opening the page | Your agent, form filled in | Your agent. Chrome also fills in the form, in any other browser the app shows you what to enter |
 | Creating the key | You click “Generate token” | In Chrome you check the form and click “Create key”, Keyferry does the rest. In any other browser you click the button on the page |
-| Storing it | You copy the key and click “Save”. In Chrome it goes in on its own | You copy the key and click “Save”, or choose the downloaded key file. In Chrome it goes in on its own |
+| Storing it | You copy the key and click “Save”. In Chrome it goes in on its own | You copy the key and click “Save”, or choose the downloaded key file. In Chrome it goes in on its own, and Keyferry also clicks “Download” if the key is a file |
 | Using it | Your agent, by name | Your agent, by name |
 
 **Many keys need no website at all.** Your agent moves them into the vault without reading them:
@@ -80,7 +91,7 @@ You choose once, and can change it in the settings under “Browser”.
 - You can keep using Chrome meanwhile. Keyferry waits while you click or type, and finds its way back if the page has changed. If you change a field, that stays.
 - In your own browser, other extensions, AI agents that control it and clipboard managers can see a new key. If that worries you, take the separate Chrome: it has nothing but Keyferry in it.
 
-**Full auto** is optional and off until you turn it on in the settings under “Browser”, with Touch ID. In Chrome, Keyferry then finds its way to the form, fills it in, creates the key and saves it, and you only sign in and enter codes. If a field does not fit or the website asks something in between, your agent is told and answers.
+**Full auto** is optional and off until you turn it on in the settings under “Browser”, with Touch ID. In Chrome, Keyferry then finds its way to the form, fills it in, creates or downloads the key and saves it, and you only sign in and enter codes. If a field does not fit or the website asks something in between, your agent is told and answers.
 
 - It creates a key only if it could set every field your agent named, and if the page has exactly one button for it. Otherwise it waits for you, as usual.
 - A countdown of 3 seconds shows what it is about to create. “Stop” ends it.
@@ -129,10 +140,10 @@ If you have an Apple certificate, the script signs with it. Without one, as with
 
 1. Chrome opens with the GitHub form filled in. You pick the repositories and click “Generate token”.
 2. Keyferry takes the token from the page, hides it at once and puts it in the vault.
-3. The agent wants to run `gh pr list`. Touch ID shows you the whole command.
+3. The agent wants to run `gh pr list`. A window shows you the whole command and waits for your finger.
 4. From now on, exactly this command runs in this folder without asking.
 
-**It works on other websites too.** Your agent opens the right page and fills in what it can. Keyferry takes the key from the page, from its copy button, from your clipboard or from the downloaded file.
+**It works on other websites too.** Your agent opens the right page and fills in what it can. Keyferry takes the key from the page, from its copy button, from your clipboard or from the file it downloads. Certificates and key stores (`.cer`, `.p12`, `.mobileprovision`, `.jks`) go into the vault as well.
 
 > Deploy this to Cloudflare. Get the token you need through Keyferry.
 
@@ -163,7 +174,7 @@ If you have an Apple certificate, the script signs with it. Without one, as with
 
 When a project has several keys from one provider, they sit under one entry that you expand: development, test, staging, production. For Stripe, Keyferry reads the environment from the key itself.
 
-Your agent sees both. For the shop it takes the shop's Stripe key, and it takes the production key only when you name it. The Touch ID prompt also says which environment a command uses.
+Your agent sees both. For the shop it takes the shop's Stripe key, and it takes the production key only when you name it. The approval window also says which environment a command uses.
 
 ### Appearance and app lock
 
@@ -204,7 +215,7 @@ Copying, replacing and removing need Touch ID every time. There is no function t
 | | Scripts that change after you approve them. Only the program that is started is checked. |
 | | Copied values while they are on the clipboard (at most 30 seconds) |
 
-**Read the command in the Touch ID prompt.** That is where you decide. All rules and known limits are in [docs/design.md](docs/design.md).
+**Read the command in the approval window.** That is where you decide. All rules and known limits are in [docs/design.md](docs/design.md).
 
 ## Commands
 

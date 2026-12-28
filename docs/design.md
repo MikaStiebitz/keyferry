@@ -80,6 +80,8 @@ Requests open in one of three places (`browser.rs`). The user chooses: the defau
 - **“Create key”** in the panel lets Keyferry do the rest of this one request, by the rules of full auto. Only a real click counts: scripts on the page cannot click it, it sits in a closed shadow root. The click is for what the human saw. If the agent changes the request afterwards, the countdown says so and takes 10 seconds. “Stop” counts in every tab and after loading the page again, until the next click.
 - **Taking the key,** once it was created: from the page, by its shape or by the label the agent named (`take`, and `also` for up to five values next to it), or from the page's own copy button. For the latter, a small script in the page passes what the page wants to copy to the extension, and if Keyferry takes it, it never reaches the clipboard. A page can notice this script. It learns nothing from it, since the key is its own.
 - **What was there before is not the new key.** Before a button is pressed, the extension remembers the keys on the page as 32-bit fingerprints until the request ends. So it also recognizes them after the page loads again. A value is taken only when the page has shown the same ones for a moment. A single value without a known shape is not taken if its label says that it is something else, such as an ID, or does not fit `take`. On another website than the one of the request, nothing is taken without asking.
+- **A key that comes as a file.** The extension clicks a download button if the agent named it, if the page says that the file is the key, or if a key was just made and none appears. There must be exactly one such button. Each is clicked once per version of a request, noted before the click, because some services give out a file only once. While a file is on its way, nothing else on the page is taken for the key.
+- **Signing in** is recognized by fields for passwords and codes, and by titles such as “Confirm access”, because passkeys need no field.
 - **Some of several values** (`also`) may be missing on the page. The key itself is then stored after 4 seconds, and the request goes on for the rest, under their own names.
 - **Copying by hand** works too. If the key was just created and what was copied looks like one, it is saved, otherwise the panel asks. The clipboard is emptied afterwards.
 - **A tab that the agent has prepared** (`prepared`): the agent fills in the form with its own browser tools and leaves the last button to Keyferry. The extension takes over the tab of the user's Chrome that fits the address best, on the same host and with the beginning of the path in common, and closes it after storing, but not if the request is cancelled. It does so only while this request is open. If that page was loaded again, the form is empty: nothing is pressed, and the agent hears about it. An agent that controls this browser could read the page with the key anyway; Keyferry hides the key as soon as it has it.
@@ -107,7 +109,7 @@ The default, because it needs no setup and the user is signed in there. Nothing 
 
 1. The daemon opens the address with `/usr/bin/open`. If macOS refuses, it tries twice more.
 2. While the request is open, the daemon looks at the change count of the clipboard four times a second. The count reveals nothing. Only when it has changed does the daemon read the text, and only if it is not marked as concealed, as password managers do.
-3. If the text looks like a key (for GitHub: like a GitHub token), a dialog asks whether to save it. It names the secret and the length, never the value. Without this click nothing is stored, and what was read is dropped.
+3. If the text looks like a key (for GitHub: like a GitHub token), a small window asks whether to save it. It names the secret and the length, never the value. Without this click nothing is stored, and what was read is dropped.
 4. After storing, the clipboard is emptied, unless something else was copied in the meantime.
 5. The app shows the open request with the values to enter, and takes a downloaded key file.
 
@@ -121,7 +123,7 @@ What is weaker than in the other two: the form is not filled in, and clipboard m
 - **The page is gone:** the same request again (same name) brings it to the front, or opens it again, and keeps its ID. If the agent only corrects the request, the open page takes over the change, without a second tab. The agent is told so in `next_step` and with every `pending`.
 - **Several agents at once:** up to eight more requests wait in line. The next one opens when the open one ends.
 - **The extension does not answer** within 25 seconds: the page opens in the same Chrome without it, the waiting agent is told, and the user copies the key. The next request asks the extension again. If Keyferry's own Chrome cannot be started twice in a row, the default browser opens.
-- **The Touch ID window loses the focus** to another app: macOS then leaves it on screen, but no longer reads the sensor. Keyferry opens it again, up to three times, and not while the user types or clicks. This never counts as an answer.
+- **The approval window loses the focus** to another app: macOS then no longer reads the sensor for it. Keyferry brings it back, up to three times, and not while the user types or clicks. This never counts as an answer.
 - **Chrome loads the extension again** while a page is open: the extension connects the open tabs of the request again.
 - **Keyferry is being updated** while a page saves a key: the extension and its helper try again for a while.
 - **The daemon restarts** while an agent waits: waiting and listing are asked again, up to twice. Nothing else is repeated on its own.
@@ -136,7 +138,7 @@ Chrome does not allow remote control of the profile that people browse with, and
 2. The extension says hello. From then on, a request opens `open.html` of the extension with `/usr/bin/open`. That page claims the request, once, and its tab goes to the address of the request. So the extension knows its tab, and the daemon knows the process.
 3. The service worker answers only this tab, tabs opened from there, and a tab that the agent has prepared. Every other page hears that no request is open, without the daemon being asked.
 4. Closing the last of these tabs, or quitting Chrome, cancels the request. After storing, only these tabs are closed.
-5. Downloads land in the user's Downloads folder. The extension passes on only the path of a finished download that came from one of the request's pages. The native host takes it if it is a key and at most two minutes old, and then deletes it.
+5. Downloads land in the user's Downloads folder. The extension passes on only the path of a finished download that came from one of the request's pages. The native host takes it if it is a key and at most two minutes old, and then deletes it. Certificates, profiles and key stores are recognized by the ending of the file and stored in Base64 if they are no text.
 6. The extension runs from the folder that Keyferry installs. After an update, the extension loads itself again. Chrome alone does not see to that: started again, it reads the new manifest, but goes on running the old service worker from its own store. So `background.js` carries its version itself (`VERSION`), and `open.html`, which always comes from the folder, compares it with the manifest there. If they differ, it loads the extension again, at most every two minutes, and the new version goes on in a tab that was opened for this.
 7. If nobody claims the request within 25 seconds, its address opens in this Chrome as in any other browser. Another browser never opens: the user chose this one and is signed in there.
 
@@ -145,11 +147,19 @@ What is weaker than in Keyferry's own Chrome: other extensions, and AI agents th
 ## Running a command
 
 1. The MCP tool `run_with_secrets` takes `argv` as a list, a working directory, a mapping from environment variables to secret names, and a timeout.
-2. The approval key is a hash over the secret IDs, variable names, resolved program path, SHA-256 of the program, `argv` and working directory. Unknown: Touch ID with the full command shown. Confirmed: remembered until the secret is removed or the approval is revoked. An open prompt only holds up new commands. If the caller is gone, nothing is asked and nothing is started.
+2. The approval key is a hash over the secret IDs, variable names, resolved program path, SHA-256 of the program, `argv` and working directory. Unknown: A window with the full command, and Touch ID. Confirmed: remembered until the secret is removed or the approval is revoked. An open prompt only holds up new commands. If the caller is gone, nothing is asked and nothing is started.
 3. The daemon starts the process itself, without a shell, with a minimal environment and its own process group.
 4. The output is fully redacted before it is shortened: all stored values raw, as Base64 (all three alignments, also URL-safe), hex, URL-encoded and JSON-escaped (each in the spellings of common libraries). PEM blocks are recognized line by line, passwords in connection URLs also on their own. If the output ends in the middle of a secret, its beginning is hidden.
 5. For programs that read a key only from a file, `as_files` gives a variable the path of a file instead. It lies on a drive in memory (mode 0700, 512 KiB) that is removed when the command ends. The approval distinguishes both ways.
 6. Unknown secrets are recognized as well (`detect.rs`): about 45 provider patterns, private keys, and random values assigned to a telling name such as `API_KEY`.
+
+## Windows of the daemon
+
+The daemon draws the approval window itself, with AppKit in its main thread, while its work runs in other threads. No other program is involved, so none can change what the window says or answer for the user. AppKit starts only with the first window.
+
+- **Approval:** the secrets with their environment, the whole command, program and folder. Invisible characters are made visible, a long command can be scrolled, and more than 4000 characters are denied unseen. Touch ID is part of the window (`LAAuthenticationView`), the password is asked in the window of macOS. No button of our own ever grants anything: Return does nothing, Escape denies.
+- **Notes:** if the page of a request waits for the user (sign in, one click, key not seen) and they are not looking at it, a small window at the top right says so. It does not take the keyboard. It names the website and the secret, both known from the request, and no text of the page.
+- The command line (`keyferry uninstall --delete-data`) has no such window and uses the one of macOS.
 
 ## Your own secrets
 
@@ -159,7 +169,7 @@ What is weaker than in Keyferry's own Chrome: other extensions, and AI agents th
 
 ## Projects and environments
 
-A secret belongs to at most one project and has at most one environment (development, test, staging, production). The agent also sees the name, project, environment and note. Changing them needs no approval: the value and the approvals are not affected. The environment does not stop a command, but the Touch ID prompt shows it.
+A secret belongs to at most one project and has at most one environment (development, test, staging, production). The agent also sees the name, project, environment and note. Changing them needs no approval: the value and the approvals are not affected. The environment does not stop a command, but the approval window shows it.
 
 The app suggests the environment from the kind and the name of the key. Several keys of one provider in the same project sit under one entry in the sidebar.
 

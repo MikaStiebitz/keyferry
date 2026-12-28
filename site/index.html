@@ -49,13 +49,21 @@
       <li><h3>Your agent asks</h3><p>It needs a key to go on. Keyferry opens the right page in your browser.</p></li>
       <li><h3>You say yes</h3><p>You check what the key may do and click once. In Chrome, Keyferry fills in the form for you.</p></li>
       <li><h3>Keyferry takes the key</h3><p>It goes from the page straight into the encrypted vault. The agent only gets its name.</p></li>
-      <li><h3>The command runs</h3><p>Touch ID shows you a new command once. If the key turns up in the output, it is replaced.</p></li>
+      <li><h3>The command runs</h3><p>A window shows you a new command once and waits for your finger. If the key turns up in the output, it is replaced.</p></li>
     </ol>
     <div class="log" role="img" aria-label="What your agent sees: it uses the secret by its name, github-docs-1. In the output, the key is replaced by keyferry:github-docs-1.">
       <p><span>agent uses</span><code>GH_TOKEN = github-docs-1</code></p>
       <p><span>agent reads</span><code>token: <mark>[keyferry:github-docs-1]</mark></code></p>
     </div>
     <p class="note">This works on GitHub and on any other website: Stripe, Cloudflare, OpenAI, and also Apple, where the key is a file. It opens in your own browser, where you are usually signed in already. Keys from a <code>.env</code> file, from a command or from a key file go into the vault as well, without a website. Your agent never sees any of them.</p>
+  </section>
+
+  <section class="vault">
+    <div class="words">
+      <h2>It says when it needs you</h2>
+      <p>You see which keys a command gets, and the whole command. If a website wants you to sign in while you are doing something else, a small note tells you and takes you there.</p>
+    </div>
+    <img src="windows.webp" width="2080" height="1280" loading="lazy" alt="The approval window with two keys, the command and Touch ID, next to a note asking to sign in to a website, a question whether to save a copied key, and Keyferry's panel on a page.">
   </section>
 
   <section class="vault">
@@ -89,7 +97,7 @@
 
   <section class="limits">
     <h2>What it can’t do for you</h2>
-    <p>Your keys are encrypted on your Mac, and no function hands their values back to a program. But a command you approve gets the real key and could send it anywhere. So read the command in the Touch ID prompt. That is where you decide.</p>
+    <p>Your keys are encrypted on your Mac, and no function hands their values back to a program. But a command you approve gets the real key and could send it anywhere. So read the command in the approval window. That is where you decide.</p>
     <p><a href="https://github.com/MikaStiebitz/keyferry#security">All security rules and known limits</a></p>
   </section>
   <footer>

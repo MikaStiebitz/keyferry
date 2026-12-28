@@ -59,6 +59,7 @@ mark { background: var(--gold); color: var(--night); padding: .1em .35em; border
 
 .vault { padding-block: clamp(80px, 13vw, 176px) 0; }
 .words { display: grid; grid-template-columns: 1.15fr 1fr; gap: 20px 56px; align-items: end; }
+.vault img { display: block; width: 100%; height: auto; margin-top: clamp(28px, 4vw, 52px); border-radius: clamp(11px, 2.4vw, 31px); box-shadow: 0 40px 90px rgb(8 4 40 / .6); }
 video { display: block; width: 100%; height: auto; margin-top: clamp(28px, 4vw, 52px); border-radius: clamp(11px, 2.4vw, 31px); box-shadow: 0 40px 90px rgb(8 4 40 / .6); background: var(--night); }
 .pause { margin-top: 14px; }
 .pause, .copy button { font: 600 1rem/1.2 inherit; font-family: inherit; color: #fff; background: rgb(255 255 255 / .14); border: 0; border-radius: 999px; padding: 10px 16px; cursor: pointer; transition: background-color .2s; }
